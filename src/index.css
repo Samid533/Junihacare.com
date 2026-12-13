@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+:root {
+  --jc-accent: #CC0079;
+  --jc-accent-hover: #A60062;
+  --jc-accent-wash: #F8DDE9;
+  --jc-beige: #EDE9D0;
+  --jc-cream: #FFF9F5;
+  --jc-rose: #E9A3BD;
+  --jc-lavender: #E9E0F2;
+  --jc-plum: #57243F;
+  --jc-plum-muted: #754C62;
+  --jc-soft-grey: #F2F0F1;
+  --jc-font-display: "Playfair Display", "Hind Siliguri", "Noto Sans Bengali", Georgia, serif;
+  --jc-font-body: "Poppins", "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@theme {
+  --font-display: var(--jc-font-display);
+  --font-sans: var(--jc-font-body);
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #FFF9F5;
+  --color-surface: #FFFFFF;
+  --color-surface-soft: #EDE9D0;
+  --color-border-hairline: #E9DCE2;
+  --color-ink: #57243F;
+  --color-ink-muted: #754C62;
+  --color-rose-accent: var(--jc-accent);
+  --color-rose-hover: var(--jc-accent-hover);
+  --color-rose-wash: var(--jc-accent-wash);
+}
+
+@layer base {
+  html {
+    font-family: var(--jc-font-body);
+    scroll-behavior: smooth;
+    color: #57243F;
+    background-color: #FFF9F5;
+  }
+
+  h1, h2, .font-editorial {
+    font-family: var(--jc-font-display);
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--jc-accent);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
