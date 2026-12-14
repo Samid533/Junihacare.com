@@ -1,4 +1,5 @@
 import type {
+  AdminReportsResponse,
   CartItem,
   CartValidationResult,
   CustomerAddress,
@@ -20,7 +21,13 @@ import {
   getActiveDeliveryZones,
 } from '../../utils/deliveryHelpers.ts';
 import { generateOrderId, normalizeBangladeshPhone } from '../../utils/format.ts';
-import { computeSellableStockForSku } from '../../utils/inventoryHelpers.ts';
+import {
+  computeSellableStockForSku,
+  getExpiringBatches,
+  getStockHealthStatus,
+  isBatchExpired,
+  listProductSkus,
+} from '../../utils/inventoryHelpers.ts';
 import { canCustomerCancelOrder, normalizePaymentSettings } from '../../utils/paymentHelpers.ts';
 import {
   DEFAULT_VARIANT_ID,
@@ -29,11 +36,18 @@ import {
   getTotalProductStock,
   isProductPubliclyVisible,
   productUsesVariants,
+  resolveProductStatus,
 } from '../../utils/productHelpers.ts';
+import {
+  computeComboSavingsForCart,
+  evaluatePromoCode,
+} from '../../utils/promoHelpers.ts';
 import type {
   IServerStoreRepository,
   ServerStoreState,
 } from '../repositories/storeRepository.ts';
+import { appendAuditLogInState } from './auditService.ts';
+import type { AdminActor } from './authService.ts';
 import {
   deductStockFEFOInDraft,
   resolveSkuTarget,
@@ -83,54 +97,37 @@ export interface ValidateCartInput {
   items: CartItem[];
   promoCode?: string;
   deliveryZone?: string;
+  customerPhone?: string;
+  customerId?: string;
 }
 
 export function createOrderService(repo: IServerStoreRepository) {
+  const countCustomerPromoRedemptions = (
+    state: ServerStoreState,
+    promoCode: string,
+    customerId?: string,
+    customerPhone?: string
+  ): number => {
+    const cleanCode = promoCode.trim().toUpperCase();
+    const normPhone = customerPhone ? normalizeBangladeshPhone(customerPhone) : '';
+    if (!cleanCode || (!customerId && !normPhone)) return 0;
+
+    return state.orders.filter((o) => {
+      if (o.status === 'Cancelled') return false;
+      if ((o.promoCode ?? '').trim().toUpperCase() !== cleanCode) return false;
+      if (customerId && o.customerId && o.customerId === customerId) return true;
+      if (normPhone && normalizeBangladeshPhone(o.customer.phone) === normPhone) return true;
+      return false;
+    }).length;
+  };
+
   const computeComboSavings = (
     cartItems: CartItem[],
     products: Product[],
     combos: ReturnType<IServerStoreRepository['read']>['combos'],
     now: Date = new Date()
   ): number => {
-    let totalSavings = 0;
-    const remainingQty = new Map<string, number>();
-    for (const entry of cartItems) {
-      const key = `${entry.productId}::${entry.variantId}`;
-      remainingQty.set(key, (remainingQty.get(key) ?? 0) + entry.quantity);
-    }
-
-    for (const combo of combos) {
-      if (!combo.active || combo.items.length === 0) continue;
-      let bundleSets = Infinity;
-      let regularSum = 0;
-
-      for (const ci of combo.items) {
-        const key = `${ci.productId}::${ci.variantId}`;
-        const qty = remainingQty.get(key) ?? 0;
-        const prod = products.find((p) => p.id === ci.productId && isProductPubliclyVisible(p));
-        const resolved = prod ? getProductVariantOrDefault(prod, ci.variantId) : null;
-        if (!prod || !resolved || qty <= 0) {
-          bundleSets = 0;
-          break;
-        }
-        bundleSets = Math.min(bundleSets, qty);
-        regularSum += getEffectiveUnitPrice(
-          prod,
-          resolved.isSyntheticDefault ? null : resolved.variant,
-          now
-        ).effectivePriceBdt;
-      }
-
-      if (bundleSets > 0 && bundleSets !== Infinity && regularSum > combo.bundlePriceBdt) {
-        totalSavings += (regularSum - combo.bundlePriceBdt) * bundleSets;
-        for (const ci of combo.items) {
-          const key = `${ci.productId}::${ci.variantId}`;
-          remainingQty.set(key, (remainingQty.get(key) ?? 0) - bundleSets);
-        }
-      }
-    }
-
-    return totalSavings;
+    return computeComboSavingsForCart(cartItems, combos, products, now).comboSavingsBdt;
   };
 
   const resolveAvailableStockForCart = (
@@ -307,10 +304,10 @@ export function createOrderService(repo: IServerStoreRepository) {
 
     const subtotalBdt = lines.reduce((sum, l) => sum + l.lineTotalBdt, 0);
     const itemSaleSavingsBdt = lines.reduce((sum, l) => sum + l.itemDiscountBdt, 0);
-    const comboSavingsBdt = computeComboSavings(
+    const { comboSavingsBdt, appliedCombos } = computeComboSavingsForCart(
       validItems,
-      state.products,
       state.combos,
+      state.products,
       now
     );
 
@@ -321,27 +318,36 @@ export function createOrderService(repo: IServerStoreRepository) {
 
     const cleanPromo = input.promoCode?.trim().toUpperCase();
     if (cleanPromo) {
-      const promo = state.promos.find(
-        (p) => p.active && p.code.toUpperCase() === cleanPromo
+      const productById = new Map(state.products.map((p) => [p.id, p]));
+      const promoLineContexts = lines
+        .filter((l) => !l.removed && l.quantity > 0)
+        .map((l) => {
+          const p = productById.get(l.productId);
+          return {
+            productId: l.productId,
+            categoryId: p?.categoryId,
+            categoryIds: p?.categoryIds,
+            lineTotalBdt: l.lineTotalBdt,
+          };
+        });
+      const priorUses = countCustomerPromoRedemptions(
+        state,
+        cleanPromo,
+        input.customerId,
+        input.customerPhone
       );
-      if (!promo) {
-        promoValid = false;
-        promoMessage = `Promo code "${cleanPromo}" is invalid or inactive.`;
-      } else if (subtotalBdt < promo.minOrderBdt) {
-        promoValid = false;
-        promoMessage = `Minimum order of ৳${promo.minOrderBdt.toLocaleString()} required for ${promo.code}.`;
-      } else {
-        promoDiscountBdt =
-          promo.discountType === 'percent'
-            ? Math.round((subtotalBdt * promo.discountValue) / 100)
-            : promo.discountValue;
-        appliedPromoCode = promo.code;
-        promoValid = true;
-        promoMessage =
-          promo.discountType === 'percent'
-            ? `${promo.code} applied (${promo.discountValue}% off).`
-            : `${promo.code} applied (৳${promo.discountValue.toLocaleString()} off).`;
-      }
+      const promoEval = evaluatePromoCode({
+        rawCode: cleanPromo,
+        promos: state.promos,
+        lines: promoLineContexts,
+        subtotalAfterComboBdt: Math.max(0, subtotalBdt - comboSavingsBdt),
+        customerPriorUses: priorUses,
+        now,
+      });
+      promoValid = promoEval.valid;
+      promoDiscountBdt = promoEval.discountBdt;
+      appliedPromoCode = promoEval.appliedPromoCode;
+      promoMessage = promoEval.message;
     }
 
     const totalDiscountBdt = Math.min(subtotalBdt, comboSavingsBdt + promoDiscountBdt);
@@ -362,6 +368,7 @@ export function createOrderService(repo: IServerStoreRepository) {
       subtotalBdt,
       itemSaleSavingsBdt,
       comboSavingsBdt,
+      appliedCombos,
       promoDiscountBdt,
       appliedPromoCode,
       promoMessage,
@@ -573,6 +580,20 @@ export function createOrderService(repo: IServerStoreRepository) {
               ok: true as const,
               order: sanitizeOrderForCustomer(existingOrder),
               deduplicated: true,
+            },
+          };
+        }
+      }
+
+      if (cmd.customerId) {
+        const cust = draft.customers.find((c) => c.id === cmd.customerId);
+        if (cust && cust.accountStatus && cust.accountStatus !== 'active') {
+          return {
+            commit: false,
+            result: {
+              ok: false as const,
+              status: 403,
+              error: 'Your customer account is restricted from placing orders.',
             },
           };
         }
@@ -864,16 +885,50 @@ export function createOrderService(repo: IServerStoreRepository) {
 
       let promoDiscountBdt = 0;
       let appliedCode: string | undefined;
-      if (cmd.promoCode) {
-        const promo = draft.promos.find(
-          (p) => p.active && p.code.toUpperCase() === cmd.promoCode?.trim().toUpperCase()
+      if (cmd.promoCode && cmd.promoCode.trim()) {
+        const productById = new Map(draft.products.map((p) => [p.id, p]));
+        const promoLines = orderItems.map((oi) => {
+          const prod = productById.get(oi.productId);
+          return {
+            productId: oi.productId,
+            categoryId: oi.categoryId ?? prod?.categoryId,
+            categoryIds: prod?.categoryIds,
+            lineTotalBdt: oi.lineTotalBdt,
+          };
+        });
+        const priorUses = countCustomerPromoRedemptions(
+          draft,
+          cmd.promoCode,
+          cmd.customerId,
+          cmd.customer.phone
         );
-        if (promo && subtotalBdt >= promo.minOrderBdt) {
-          promoDiscountBdt =
-            promo.discountType === 'percent'
-              ? Math.round((subtotalBdt * promo.discountValue) / 100)
-              : promo.discountValue;
-          appliedCode = promo.code;
+        const promoEval = evaluatePromoCode({
+          rawCode: cmd.promoCode,
+          promos: draft.promos,
+          lines: promoLines,
+          subtotalAfterComboBdt: Math.max(0, subtotalBdt - comboSavingsBdt),
+          customerPriorUses: priorUses,
+          now: nowDate,
+        });
+        if (!promoEval.valid) {
+          return {
+            commit: false,
+            result: {
+              ok: false as const,
+              status: 400,
+              error: promoEval.message || 'Coupon code could not be applied.',
+            },
+          };
+        }
+        promoDiscountBdt = promoEval.discountBdt;
+        appliedCode = promoEval.appliedPromoCode;
+        if (appliedCode) {
+          const targetPromo = draft.promos.find(
+            (p) => p.code.trim().toUpperCase() === appliedCode
+          );
+          if (targetPromo) {
+            targetPromo.usageCount = (targetPromo.usageCount ?? 0) + 1;
+          }
         }
       }
 
@@ -1090,6 +1145,14 @@ export function createOrderService(repo: IServerStoreRepository) {
       }
 
       restoreCancelledOrderInDraft(draft, order, 'Customer Cancellation', nowDate);
+      if (order.promoCode && order.promoCode !== 'COMBO') {
+        const usedPromo = draft.promos.find(
+          (p) => p.code.trim().toUpperCase() === order.promoCode!.trim().toUpperCase()
+        );
+        if (usedPromo && (usedPromo.usageCount ?? 0) > 0) {
+          usedPromo.usageCount = Math.max(0, (usedPromo.usageCount ?? 1) - 1);
+        }
+      }
       const now = nowDate.toISOString();
       order.status = 'Cancelled';
       order.updatedAt = now;
@@ -1126,7 +1189,8 @@ export function createOrderService(repo: IServerStoreRepository) {
   const updateOrderStatus = async (
     orderId: string,
     nextStatus: OrderStatus,
-    note?: string
+    note?: string,
+    actor?: AdminActor
   ): Promise<
     { ok: true; order: Order } | { ok: false; status: number; error: string }
   > => {
@@ -1150,7 +1214,15 @@ export function createOrderService(repo: IServerStoreRepository) {
       const isNowCancelled = nextStatus === 'Cancelled';
 
       if (!wasCancelled && isNowCancelled) {
-        restoreCancelledOrderInDraft(draft, order, 'Store Owner', nowDate);
+        restoreCancelledOrderInDraft(draft, order, actor?.name ?? 'Store Owner', nowDate);
+        if (order.promoCode && order.promoCode !== 'COMBO') {
+          const usedPromo = draft.promos.find(
+            (p) => p.code.trim().toUpperCase() === order.promoCode!.trim().toUpperCase()
+          );
+          if (usedPromo && (usedPromo.usageCount ?? 0) > 0) {
+            usedPromo.usageCount = Math.max(0, (usedPromo.usageCount ?? 1) - 1);
+          }
+        }
       } else if (wasCancelled && !isNowCancelled) {
         for (const item of order.items) {
           const qtyNeeded = Math.max(0, item.quantity - (item.returnedQuantity ?? 0));
@@ -1207,8 +1279,20 @@ export function createOrderService(repo: IServerStoreRepository) {
       order.timeline.push({
         status: nextStatus,
         timestamp: now,
-        actor: 'Store Owner',
+        actor: actor?.name ?? 'Store Owner',
         note: note?.trim() || defaultNotes[nextStatus],
+      });
+
+      appendAuditLogInState(draft, {
+        actorId: actor?.id,
+        actorName: actor?.name,
+        actorEmail: actor?.email,
+        actorRole: actor?.role,
+        category: 'orders',
+        action: 'ORDER_STATUS_UPDATED',
+        entityType: 'order',
+        entityId: order.id,
+        summary: `Updated order ${order.id} status to ${nextStatus}${note?.trim() ? ` (${note.trim()})` : ''}.`,
       });
 
       return {
@@ -1222,7 +1306,8 @@ export function createOrderService(repo: IServerStoreRepository) {
     orderId: string,
     paymentStatus: PaymentStatus,
     note?: string,
-    paymentReference?: string
+    paymentReference?: string,
+    actor?: AdminActor
   ): Promise<{ ok: true; order: Order } | { ok: false; status: number; error: string }> => {
     return repo.transact<
       { ok: true; order: Order } | { ok: false; status: number; error: string }
@@ -1245,12 +1330,24 @@ export function createOrderService(repo: IServerStoreRepository) {
       order.timeline.push({
         status: order.status,
         timestamp: now,
-        actor: 'Store Owner',
+        actor: actor?.name ?? 'Store Owner',
         note:
           note?.trim() ||
           `Payment status updated from ${prevStatus} to ${paymentStatus}${
             order.paymentReference ? ` (Ref: ${order.paymentReference})` : ''
           }.`,
+      });
+
+      appendAuditLogInState(draft, {
+        actorId: actor?.id,
+        actorName: actor?.name,
+        actorEmail: actor?.email,
+        actorRole: actor?.role,
+        category: 'orders',
+        action: 'ORDER_PAYMENT_UPDATED',
+        entityType: 'order',
+        entityId: order.id,
+        summary: `Updated payment status on ${order.id} from ${prevStatus} to ${paymentStatus}.`,
       });
 
       return { commit: true, result: { ok: true as const, order } };
@@ -1260,11 +1357,19 @@ export function createOrderService(repo: IServerStoreRepository) {
   const addOrderInternalNote = async (
     orderId: string,
     note: string,
-    author = 'Store Owner'
+    authorOrActor: string | AdminActor = 'Store Owner',
+    actorArg?: AdminActor
   ): Promise<
     | { ok: true; order: Order; internalNote: OrderInternalNote }
     | { ok: false; status: number; error: string }
   > => {
+    const resolvedActor =
+      typeof authorOrActor === 'object' && authorOrActor !== null ? authorOrActor : actorArg;
+    const resolvedAuthor =
+      resolvedActor?.name ??
+      (typeof authorOrActor === 'string' && authorOrActor.trim()
+        ? authorOrActor.trim()
+        : 'Store Owner');
     return repo.transact<
       | { ok: true; order: Order; internalNote: OrderInternalNote }
       | { ok: false; status: number; error: string }
@@ -1277,34 +1382,88 @@ export function createOrderService(repo: IServerStoreRepository) {
       const entry: OrderInternalNote = {
         id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         note: note.trim(),
-        author,
+        author: resolvedAuthor,
         createdAt: now,
       };
       order.internalNotes = [entry, ...(order.internalNotes ?? [])];
       order.updatedAt = now;
+      appendAuditLogInState(draft, {
+        actorId: resolvedActor?.id,
+        actorName: resolvedAuthor,
+        actorEmail: resolvedActor?.email,
+        actorRole: resolvedActor?.role,
+        category: 'orders',
+        action: 'ORDER_NOTE_ADDED',
+        entityType: 'order',
+        entityId: order.id,
+        summary: `Added internal note on order ${order.id}.`,
+      });
       return { commit: true, result: { ok: true as const, order, internalNote: entry } };
     });
   };
 
-  const buildSalesReports = () => {
+  const buildSalesReports = (includeProfit = true): AdminReportsResponse & {
+    totalOrders: number;
+    validOrdersCount: number;
+    revenueBdt: number;
+    averageOrderValueBdt: number;
+    totalInventoryUnits: number;
+    totalInventoryValueBdt: number;
+  } => {
     const state = repo.read();
     const nowDate = new Date();
+    const todayKey = nowDate.toISOString().slice(0, 10);
     const validOrders = state.orders.filter((o) => o.status !== 'Cancelled');
     const revenueBdt = validOrders.reduce(
       (sum, o) => sum + Math.max(0, o.totalBdt - (o.refundedAmountBdt ?? 0)),
       0
     );
-    const totalInventoryUnits = state.products.reduce(
-      (sum, p) => sum + getTotalProductStock(p),
-      0
+    const refundedBdt = state.orders.reduce((sum, o) => sum + (o.refundedAmountBdt ?? 0), 0);
+    const grossRevenueBdt = validOrders.reduce((sum, o) => sum + o.totalBdt, 0);
+    const discountsGivenBdt = validOrders.reduce((sum, o) => sum + o.discountBdt, 0);
+    const deliveryCollectedBdt = validOrders.reduce((sum, o) => sum + o.deliveryFeeBdt, 0);
+
+    const todaysOrdersList = state.orders.filter((o) => o.createdAt.slice(0, 10) === todayKey);
+    const todaysRevenueBdt = todaysOrdersList
+      .filter((o) => o.status !== 'Cancelled')
+      .reduce((sum, o) => sum + Math.max(0, o.totalBdt - (o.refundedAmountBdt ?? 0)), 0);
+
+    const pendingOrders = state.orders.filter((o) =>
+      ['Pending', 'Confirmed', 'Processing', 'Packed', 'Out for Delivery', 'Shipped'].includes(
+        o.status
+      )
+    ).length;
+    const completedOrders = state.orders.filter((o) => o.status === 'Delivered').length;
+    const cancelledOrders = state.orders.filter((o) => o.status === 'Cancelled').length;
+
+    const skuList = listProductSkus(state.products, state.settings);
+    const totalInventoryUnits = skuList.reduce((sum, s) => sum + s.stock, 0);
+    const lowStockItems = skuList
+      .filter((s) => getStockHealthStatus(s.stock, s.lowStockThreshold) === 'low_stock')
+      .map((s) => ({
+        productId: s.productId,
+        variantId: s.variantId,
+        productName: s.productName,
+        variantLabel: s.variantLabel,
+        sku: s.sku,
+        stock: s.stock,
+        threshold: s.lowStockThreshold,
+      }));
+    const outOfStockCount = skuList.filter(
+      (s) => getStockHealthStatus(s.stock, s.lowStockThreshold) === 'out_of_stock'
+    ).length;
+
+    const lowStockProductIds = new Set(lowStockItems.map((i) => i.productId));
+    const outOfStockProductIds = new Set(
+      state.products.filter((p) => getTotalProductStock(p) <= 0).map((p) => p.id)
     );
+
     const totalInventoryValueBdt = state.products.reduce((sum, p) => {
       if (productUsesVariants(p)) {
         return (
           sum +
           p.variants.reduce(
-            (vs, v) =>
-              vs + v.stock * getEffectiveUnitPrice(p, v, nowDate).effectivePriceBdt,
+            (vs, v) => vs + v.stock * getEffectiveUnitPrice(p, v, nowDate).effectivePriceBdt,
             0
           )
         );
@@ -1314,6 +1473,154 @@ export function createOrderService(repo: IServerStoreRepository) {
       return sum + stock * price;
     }, 0);
 
+    const inventoryCostValuationBdt = includeProfit
+      ? skuList.reduce((sum, s) => sum + s.stock * (s.costPriceBdt ?? 0), 0)
+      : 0;
+
+    // Product, category, brand & profit aggregation
+    const productById = new Map(state.products.map((p) => [p.id, p]));
+    const reviewStats = new Map<string, { sum: number; count: number }>();
+    for (const r of state.reviews ?? []) {
+      if (!r.active) continue;
+      const prev = reviewStats.get(r.productId) ?? { sum: 0, count: 0 };
+      reviewStats.set(r.productId, { sum: prev.sum + r.rating, count: prev.count + 1 });
+    }
+
+    const prodSalesMap = new Map<
+      string,
+      {
+        productId: string;
+        name: string;
+        brand: string;
+        category: string;
+        sku: string;
+        unitsSold: number;
+        revenueBdt: number;
+        cogsBdt: number;
+        hasCostData: boolean;
+      }
+    >();
+    const catMap = new Map<string, { category: string; unitsSold: number; revenueBdt: number }>();
+    const brandMap = new Map<string, { brand: string; unitsSold: number; revenueBdt: number }>();
+
+    for (const order of validOrders) {
+      if (order.status === 'Returned' || order.status === 'Refunded') continue;
+      for (const item of order.items) {
+        const netUnits = Math.max(0, item.quantity - (item.returnedQuantity ?? 0));
+        if (netUnits <= 0) continue;
+        const itemRevenue = item.unitPriceBdt * netUnits;
+        const prod = productById.get(item.productId);
+        const variant = prod?.variants.find((v) => v.id === item.variantId);
+        const unitCost = variant?.costPriceBdt ?? prod?.costPriceBdt;
+        const hasCost = typeof unitCost === 'number' && unitCost > 0;
+        const itemCogs = hasCost ? unitCost! * netUnits : 0;
+
+        const prevProd = prodSalesMap.get(item.productId) ?? {
+          productId: item.productId,
+          name: prod?.name ?? item.productName,
+          brand: prod?.brand ?? item.brand,
+          category: prod?.category ?? item.categoryName ?? 'Skincare',
+          sku: prod?.sku ?? item.sku,
+          unitsSold: 0,
+          revenueBdt: 0,
+          cogsBdt: 0,
+          hasCostData: false,
+        };
+        prevProd.unitsSold += netUnits;
+        prevProd.revenueBdt += itemRevenue;
+        prevProd.cogsBdt += itemCogs;
+        prevProd.hasCostData = prevProd.hasCostData || hasCost;
+        prodSalesMap.set(item.productId, prevProd);
+
+        const catKey = prevProd.category;
+        const prevCat = catMap.get(catKey) ?? { category: catKey, unitsSold: 0, revenueBdt: 0 };
+        prevCat.unitsSold += netUnits;
+        prevCat.revenueBdt += itemRevenue;
+        catMap.set(catKey, prevCat);
+
+        const brandKey = prevProd.brand;
+        const prevBrand = brandMap.get(brandKey) ?? { brand: brandKey, unitsSold: 0, revenueBdt: 0 };
+        prevBrand.unitsSold += netUnits;
+        prevBrand.revenueBdt += itemRevenue;
+        brandMap.set(brandKey, prevBrand);
+      }
+    }
+
+    const sortedProdSales = Array.from(prodSalesMap.values()).sort(
+      (a, b) => b.unitsSold - a.unitsSold || b.revenueBdt - a.revenueBdt
+    );
+
+    const bestSellingProducts = sortedProdSales.slice(0, 6).map((p) => ({
+      productId: p.productId,
+      name: p.name,
+      brand: p.brand,
+      sku: p.sku,
+      unitsSold: p.unitsSold,
+      revenueBdt: p.revenueBdt,
+      stock: productById.get(p.productId) ? getTotalProductStock(productById.get(p.productId)!) : 0,
+    }));
+
+    const topProducts = sortedProdSales.map((p) => {
+      const rs = reviewStats.get(p.productId);
+      return {
+        productId: p.productId,
+        name: p.name,
+        brand: p.brand,
+        category: p.category,
+        unitsSold: p.unitsSold,
+        revenueBdt: p.revenueBdt,
+        stock: productById.get(p.productId) ? getTotalProductStock(productById.get(p.productId)!) : 0,
+        avgRating: rs && rs.count > 0 ? Math.round((rs.sum / rs.count) * 10) / 10 : 0,
+        reviewCount: rs?.count ?? 0,
+      };
+    });
+
+    const dailyMap = new Map<string, { date: string; orders: number; revenueBdt: number }>();
+    const payMethodMap = new Map<string, { method: string; orders: number; revenueBdt: number }>();
+    const statusMap = new Map<string, number>();
+
+    for (const o of state.orders) {
+      statusMap.set(o.status, (statusMap.get(o.status) ?? 0) + 1);
+      if (o.status === 'Cancelled') continue;
+      const day = o.createdAt.slice(0, 10);
+      const net = Math.max(0, o.totalBdt - (o.refundedAmountBdt ?? 0));
+      const dPrev = dailyMap.get(day) ?? { date: day, orders: 0, revenueBdt: 0 };
+      dPrev.orders += 1;
+      dPrev.revenueBdt += net;
+      dailyMap.set(day, dPrev);
+
+      const mPrev = payMethodMap.get(o.paymentMethod) ?? {
+        method: o.paymentMethod,
+        orders: 0,
+        revenueBdt: 0,
+      };
+      mPrev.orders += 1;
+      mPrev.revenueBdt += net;
+      payMethodMap.set(o.paymentMethod, mPrev);
+    }
+
+    const totalActive = state.products.filter((p) => resolveProductStatus(p) === 'active').length;
+    const totalDraft = state.products.filter((p) => resolveProductStatus(p) === 'draft').length;
+    const totalInactive = state.products.filter((p) => resolveProductStatus(p) === 'inactive').length;
+
+    const batches = state.inventoryBatches ?? [];
+    const expiringBatches = getExpiringBatches(batches, 120, nowDate);
+    const expiredUnitsCount = batches
+      .filter((b) => isBatchExpired(b, nowDate))
+      .reduce((s, b) => s + b.remainingQty, 0);
+
+    const estimatedCogsBdt = includeProfit
+      ? sortedProdSales.reduce((s, p) => s + p.cogsBdt, 0)
+      : 0;
+    const grossProfitBdt = includeProfit
+      ? Math.max(0, revenueBdt - deliveryCollectedBdt) - estimatedCogsBdt
+      : 0;
+    const netMerchandiseRev = Math.max(0, revenueBdt - deliveryCollectedBdt);
+    const marginPct =
+      includeProfit && netMerchandiseRev > 0
+        ? Math.round((grossProfitBdt / netMerchandiseRev) * 1000) / 10
+        : 0;
+
     return {
       totalOrders: state.orders.length,
       validOrdersCount: validOrders.length,
@@ -1322,6 +1629,95 @@ export function createOrderService(repo: IServerStoreRepository) {
         validOrders.length > 0 ? Math.round(revenueBdt / validOrders.length) : 0,
       totalInventoryUnits,
       totalInventoryValueBdt,
+      overview: {
+        totalOrders: state.orders.length,
+        revenueBdt,
+        todaysOrders: todaysOrdersList.length,
+        todaysRevenueBdt,
+        pendingOrders,
+        completedOrders,
+        cancelledOrders,
+        totalCustomers: state.customers.length,
+        totalProducts: state.products.length,
+        lowStockProductsCount: lowStockProductIds.size,
+        outOfStockProductsCount: outOfStockProductIds.size,
+        averageOrderValueBdt:
+          validOrders.length > 0 ? Math.round(revenueBdt / validOrders.length) : 0,
+        recentOrders: state.orders.slice(0, 8),
+        bestSellingProducts,
+      },
+      sales: {
+        grossRevenueBdt,
+        refundedBdt,
+        netRevenueBdt: revenueBdt,
+        paidOrdersCount: state.orders.filter((o) => o.paymentStatus === 'Paid').length,
+        dailySales: Array.from(dailyMap.values()).sort((a, b) => b.date.localeCompare(a.date)),
+        paymentMethodBreakdown: Array.from(payMethodMap.values()).sort(
+          (a, b) => b.revenueBdt - a.revenueBdt
+        ),
+        statusBreakdown: Array.from(statusMap.entries()).map(([status, count]) => ({
+          status,
+          count,
+        })),
+      },
+      products: {
+        totalActive,
+        totalDraft,
+        totalInactive,
+        topProducts,
+        categoryBreakdown: Array.from(catMap.values()).sort(
+          (a, b) => b.revenueBdt - a.revenueBdt
+        ),
+        brandBreakdown: Array.from(brandMap.values()).sort(
+          (a, b) => b.revenueBdt - a.revenueBdt
+        ),
+      },
+      inventory: {
+        totalSkus: skuList.length,
+        totalUnits: totalInventoryUnits,
+        inventoryCostValuationBdt,
+        inventoryRetailValuationBdt: totalInventoryValueBdt,
+        lowStockCount: lowStockItems.length,
+        outOfStockCount,
+        expiringBatchCount: expiringBatches.length,
+        expiredUnitsCount,
+        lowStockItems,
+      },
+      profit: includeProfit
+        ? {
+            grossRevenueBdt,
+            estimatedCogsBdt,
+            deliveryCollectedBdt,
+            discountsGivenBdt,
+            refundsBdt: refundedBdt,
+            grossProfitBdt,
+            marginPct,
+            productMargins: sortedProdSales.map((p) => {
+              const profit = p.revenueBdt - p.cogsBdt;
+              return {
+                productId: p.productId,
+                name: p.name,
+                sku: p.sku,
+                unitsSold: p.unitsSold,
+                revenueBdt: p.revenueBdt,
+                cogsBdt: p.cogsBdt,
+                profitBdt: profit,
+                marginPct:
+                  p.revenueBdt > 0 ? Math.round((profit / p.revenueBdt) * 1000) / 10 : 0,
+                hasCostData: p.hasCostData,
+              };
+            }),
+          }
+        : {
+            grossRevenueBdt: 0,
+            estimatedCogsBdt: 0,
+            deliveryCollectedBdt: 0,
+            discountsGivenBdt: 0,
+            refundsBdt: 0,
+            grossProfitBdt: 0,
+            marginPct: 0,
+            productMargins: [],
+          },
     };
   };
 

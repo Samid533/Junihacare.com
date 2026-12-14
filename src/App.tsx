@@ -1,4 +1,5 @@
 import { CheckCircle2, Info, X } from 'lucide-react';
+import { useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CartDrawer } from './components/CartDrawer';
 import {
@@ -45,16 +46,102 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { OrderTrackerView } from './components/OrderTrackerView';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { StoreProvider, useStore } from './context/StoreContext';
+import {
+  getBannersForPosition,
+  isSafeNavigationHref,
+  pickLocalized,
+} from './utils/websiteHelpers';
 
 function StorefrontShell() {
-  const { activeView, settings, toast, dismissToast } = useStore();
+  const {
+    activeView,
+    settings,
+    locale,
+    banglaEnabled,
+    navigateToTarget,
+    toast,
+    dismissToast,
+  } = useStore();
+  const [dismissedPromoStripIds, setDismissedPromoStripIds] = useState<string[]>([]);
 
   const orderedHomepageSections = [...settings.homepageSections]
     .filter((s) => s.enabled)
     .sort((a, b) => a.sortOrder - b.sortOrder);
 
+  const promoStripBanners = getBannersForPosition(settings.banners, 'promo-strip').filter(
+    (b) => !dismissedPromoStripIds.includes(b.id)
+  );
+  const activePromoStrip = promoStripBanners[0];
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#FFF9F5] pb-16 text-[#57243F] md:pb-0">
+    <div className="flex min-h-screen flex-col bg-[var(--jc-bg)] pb-16 text-[var(--jc-heading)] md:pb-0">
+      {activePromoStrip && (
+        <div className="border-b border-[#E9A3BD]/40 bg-[var(--jc-primary)] px-4 py-2 text-xs text-white">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-2 text-center">
+              <span className="font-semibold">
+                {pickLocalized(
+                  activePromoStrip.title,
+                  activePromoStrip.titleBn,
+                  locale,
+                  banglaEnabled
+                )}
+              </span>
+              {(activePromoStrip.subtitle || activePromoStrip.subtitleBn) && (
+                <span className="hidden text-white/85 sm:inline">
+                  —{' '}
+                  {pickLocalized(
+                    activePromoStrip.subtitle,
+                    activePromoStrip.subtitleBn,
+                    locale,
+                    banglaEnabled
+                  )}
+                </span>
+              )}
+              {(activePromoStrip.ctaText || activePromoStrip.ctaTextBn) &&
+                activePromoStrip.ctaUrl &&
+                isSafeNavigationHref(activePromoStrip.ctaUrl) &&
+                (/^https?:\/\//i.test(activePromoStrip.ctaUrl) ? (
+                  <a
+                    href={activePromoStrip.ctaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded bg-[var(--jc-btn-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
+                  >
+                    {pickLocalized(
+                      activePromoStrip.ctaText,
+                      activePromoStrip.ctaTextBn,
+                      locale,
+                      banglaEnabled
+                    )}
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigateToTarget(activePromoStrip.ctaUrl)}
+                    className="rounded bg-[var(--jc-btn-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
+                  >
+                    {pickLocalized(
+                      activePromoStrip.ctaText,
+                      activePromoStrip.ctaTextBn,
+                      locale,
+                      banglaEnabled
+                    )}
+                  </button>
+                ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedPromoStripIds((prev) => [...prev, activePromoStrip.id])}
+              aria-label="Dismiss promotional banner"
+              className="shrink-0 rounded p-1 text-white/80 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <Header />
 
       <main className="flex-1">

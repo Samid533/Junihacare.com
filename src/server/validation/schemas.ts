@@ -88,10 +88,14 @@ export const ProductInputSchema = z
     concerns: z.array(z.string().min(1)).min(1),
     concernIds: z.array(z.string().trim().min(1).max(80)).max(40).optional(),
     shortSummary: z.string().trim().min(2).max(300),
+    shortSummaryBn: z.string().trim().max(360).optional(),
     description: z.string().trim().min(2).max(3000),
+    descriptionBn: z.string().trim().max(3600).optional(),
     keyIngredients: z.array(z.string().trim().min(1)).max(30),
     benefits: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+    benefitsBn: z.array(z.string().trim().min(1).max(240)).max(20).optional(),
     howToUse: z.string().trim().min(2).max(1200),
+    howToUseBn: z.string().trim().max(1500).optional(),
     authenticityNote: z.string().trim().max(300).optional(),
     weightLabel: z.string().trim().max(80).optional(),
     shelfLife: z.string().trim().max(120).optional(),
@@ -116,7 +120,9 @@ export const ProductInputSchema = z
     bestSeller: z.boolean().optional(),
     active: z.boolean().default(true),
     seoTitle: z.string().trim().max(160).optional(),
+    seoTitleBn: z.string().trim().max(200).optional(),
     seoDescription: z.string().trim().max(320).optional(),
+    seoDescriptionBn: z.string().trim().max(360).optional(),
     variants: z.array(ProductVariantSchema).default([]),
     createdAt: z.string().optional(),
   })
@@ -203,10 +209,15 @@ export const CategoryInputSchema = z.object({
   name: z.string().trim().min(1).max(60),
   nameBn: z.string().trim().max(80),
   description: z.string().trim().max(400).optional(),
+  descriptionBn: z.string().trim().max(500).optional(),
   imageUrl: safeMediaUrlSchema.optional(),
   parentId: z.string().trim().min(1).max(80).nullable().optional(),
   sortOrder: z.number().int().min(0).max(1000),
   active: z.boolean(),
+  seoTitle: z.string().trim().max(160).optional(),
+  seoTitleBn: z.string().trim().max(200).optional(),
+  seoDescription: z.string().trim().max(320).optional(),
+  seoDescriptionBn: z.string().trim().max(360).optional(),
 });
 
 export const CategoryAssignProductsSchema = z.object({
@@ -241,7 +252,9 @@ export const BrandInputSchema = z.object({
   active: z.boolean(),
   archived: z.boolean().optional(),
   seoTitle: z.string().trim().max(160).optional(),
+  seoTitleBn: z.string().trim().max(200).optional(),
   seoDescription: z.string().trim().max(320).optional(),
+  seoDescriptionBn: z.string().trim().max(360).optional(),
 });
 
 export const BrandAssignProductsSchema = z.object({
@@ -302,32 +315,66 @@ export const ComboInputSchema = z.object({
   title: z.string().trim().min(2).max(120),
   titleBn: z.string().trim().max(120),
   subtitle: z.string().trim().min(2).max(240),
+  description: z.string().trim().max(800).optional(),
+  imageUrl: safeMediaUrlSchema.optional(),
   items: z
     .array(
       z.object({
         productId: z.string().min(1),
         variantId: z.string().min(1),
+        quantity: z.number().int().min(1).max(20).optional(),
       })
     )
     .min(2)
-    .max(5),
+    .max(8),
   bundlePriceBdt: z.number().int().positive().max(500000),
+  startsAt: z.string().trim().max(40).optional(),
+  expiresAt: z.string().trim().max(40).optional(),
   active: z.boolean(),
 });
 
-export const PromoInputSchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .min(2)
-    .max(24)
-    .transform((s) => s.toUpperCase()),
-  description: z.string().trim().max(200),
-  discountType: z.enum(['percent', 'fixed']),
-  discountValue: z.number().int().positive().max(100000),
-  minOrderBdt: z.number().int().min(0).max(500000),
-  active: z.boolean(),
-});
+export const PromoInputSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(24)
+      .transform((s) => s.toUpperCase()),
+    description: z.string().trim().max(240),
+    discountType: z.enum(['percent', 'fixed']),
+    discountValue: z.number().int().positive().max(100000),
+    minOrderBdt: z.number().int().min(0).max(500000),
+    maxDiscountBdt: z.number().int().min(0).max(500000).optional(),
+    startsAt: z.string().trim().max(40).optional(),
+    expiresAt: z.string().trim().max(40).optional(),
+    usageLimitTotal: z.number().int().min(0).max(1000000).optional(),
+    usageCount: z.number().int().min(0).max(1000000).optional(),
+    perCustomerLimit: z.number().int().min(0).max(1000).optional(),
+    allowedProductIds: z.array(z.string().trim().min(1).max(100)).max(200).optional(),
+    allowedCategoryIds: z.array(z.string().trim().min(1).max(80)).max(100).optional(),
+    active: z.boolean(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.discountType === 'percent' && data.discountValue > 95) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['discountValue'],
+        message: 'Percentage discount must be between 1% and 95%.',
+      });
+    }
+    if (data.startsAt && data.expiresAt) {
+      const s = Date.parse(data.startsAt);
+      const e = Date.parse(data.expiresAt);
+      if (!Number.isNaN(s) && !Number.isNaN(e) && s > e) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expiresAt'],
+          message: 'Coupon expiry date must be after start date.',
+        });
+      }
+    }
+  });
 
 export const CartItemInputSchema = z.object({
   productId: z.string().trim().min(1).max(100),
@@ -344,6 +391,8 @@ export const CartValidateSchema = z.object({
   items: z.array(CartItemInputSchema).max(100),
   promoCode: z.string().trim().max(24).optional(),
   deliveryZone: z.string().trim().max(80).optional(),
+  customerPhone: BangladeshPhoneSchema.optional(),
+  customerId: z.string().trim().min(1).max(80).optional(),
 });
 
 export const CartSaveSchema = z.object({
@@ -492,6 +541,11 @@ export const CustomerRegisterSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   phone: BangladeshPhoneSchema,
   email: z.string().trim().email().optional().or(z.literal('')),
+  password: z
+    .string()
+    .min(6, 'Password must be at least 6 characters.')
+    .max(128)
+    .optional(),
   savedZone: z.string().trim().min(2).max(80),
   savedDistrict: z.string().trim().max(80).optional(),
   savedArea: z.string().trim().min(1).max(100),
@@ -516,10 +570,85 @@ export const SavedCustomerAddressInputSchema = z.object({
 
 export const CustomerSignInSchema = z.object({
   phone: BangladeshPhoneSchema,
+  password: z.string().max(128).optional(),
 });
 
-export const AdminAuthSchema = z.object({
-  passcode: z.string().min(4, 'Passcode must be at least 4 characters.').max(128),
+export const CustomerProfileUpdateSchema = z.object({
+  customerId: z.string().trim().min(1).max(80).optional(),
+  customerPhone: BangladeshPhoneSchema.optional(),
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  phone: BangladeshPhoneSchema.optional(),
+  currentPassword: z.string().max(128).optional(),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters.').max(128).optional(),
+});
+
+export const CustomerPasswordResetRequestSchema = z.object({
+  phone: BangladeshPhoneSchema,
+});
+
+export const CustomerPasswordResetConfirmSchema = z.object({
+  phone: BangladeshPhoneSchema,
+  code: z.string().trim().min(4).max(12),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters.').max(128),
+});
+
+export const CustomerAccountStatusSchema = z.object({
+  accountStatus: z.enum(['active', 'suspended', 'deactivated']),
+});
+
+export const AdminAuthSchema = z
+  .object({
+    passcode: z.string().min(4, 'Passcode must be at least 4 characters.').max(128).optional(),
+    email: z.string().trim().email('Enter a valid staff email address.').optional(),
+    password: z.string().min(4, 'Password must be at least 4 characters.').max(128).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.passcode && !(data.email && data.password)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['passcode'],
+        message: 'Provide either owner passcode or staff email and password.',
+      });
+    }
+  });
+
+export const AdminRoleEnum = z.enum([
+  'Super Admin',
+  'Admin',
+  'Order Manager',
+  'Product Manager',
+  'Content Manager',
+]);
+
+export const AdminPermissionEnum = z.enum([
+  'dashboard.view',
+  'catalog.manage',
+  'inventory.manage',
+  'orders.manage',
+  'customers.manage',
+  'reviews.manage',
+  'promotions.manage',
+  'website.manage',
+  'reports.view',
+  'reports.profit',
+  'settings.manage',
+  'rbac.manage',
+  'audit.view',
+]);
+
+export const AdminUserUpsertSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().max(140),
+  role: AdminRoleEnum,
+  active: z.boolean(),
+  password: z.string().min(6, 'Staff password must be at least 6 characters.').max(128).optional(),
+  customPermissions: z.array(AdminPermissionEnum).max(20).optional(),
+});
+
+export const RolePermissionsUpdateSchema = z.object({
+  rolePermissions: z.record(AdminRoleEnum, z.array(AdminPermissionEnum)),
 });
 
 export const StoreViewEnum = z.enum([
@@ -550,14 +679,39 @@ export const StoreViewEnum = z.enum([
   'admin',
 ]);
 
+const safeNavHrefSchema = z
+  .string()
+  .trim()
+  .max(300)
+  .refine(
+    (val) => {
+      if (!val) return true;
+      if (/[\u0000-\u001F\u007F]/.test(val)) return false;
+      if (StoreViewEnum.safeParse(val).success) return true;
+      if (val.startsWith('/')) {
+        if (val.startsWith('//') || val.startsWith('/\\')) return false;
+        return /^\/[a-zA-Z0-9\-._~/?#=&%]*$/.test(val);
+      }
+      try {
+        const parsed = new URL(val);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Link destination must be a storefront page, /relative path, or https:// URL.' }
+  );
+
 export const NavigationItemSchema = z.object({
   id: z.string().trim().min(1).max(60),
+  parentId: z.string().trim().min(1).max(60).nullable().optional(),
   target: StoreViewEnum,
+  customUrl: safeNavHrefSchema.optional(),
   label: z.string().trim().min(1).max(60),
   labelBn: z.string().trim().max(80),
   enabled: z.boolean(),
   pinnedInTopBar: z.boolean(),
-  sortOrder: z.number().int().min(1).max(50),
+  sortOrder: z.number().int().min(1).max(100),
 });
 
 const HomepageSectionIdEnum = z.enum([
@@ -578,19 +732,6 @@ const HomepageSectionIdEnum = z.enum([
   'story',
 ]);
 
-const safeCtaTargetSchema = z
-  .string()
-  .trim()
-  .max(160)
-  .refine(
-    (val) => {
-      if (!val) return true;
-      if (StoreViewEnum.safeParse(val).success) return true;
-      return /^\/[a-z0-9\-/]*$/i.test(val);
-    },
-    { message: 'CTA destination must be a valid store page or relative storefront path.' }
-  );
-
 export const HomepageSectionConfigSchema = z.object({
   id: HomepageSectionIdEnum,
   label: z.string().trim().min(1).max(100),
@@ -601,11 +742,76 @@ export const HomepageSectionConfigSchema = z.object({
   subtitle: z.string().trim().max(600).optional(),
   subtitleBn: z.string().trim().max(700).optional(),
   ctaLabel: z.string().trim().max(80).optional(),
-  ctaTarget: safeCtaTargetSchema.optional(),
+  ctaLabelBn: z.string().trim().max(100).optional(),
+  ctaTarget: safeNavHrefSchema.optional(),
   bannerImageUrl: safeMediaUrlSchema.optional(),
   featuredIds: z.array(z.string().trim().min(1).max(100)).max(30).optional(),
   maxItems: z.number().int().min(1).max(24).optional(),
 });
+
+const hexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#[0-9A-Fa-f]{6}$/, 'Colour value must be a valid 6-digit HEX code (e.g. #CC0079).')
+  .transform((v) => v.toUpperCase());
+
+export const ThemeColorsSchema = z.object({
+  primaryColor: hexColorSchema,
+  secondaryColor: hexColorSchema,
+  backgroundColor: hexColorSchema,
+  headerColor: hexColorSchema,
+  footerColor: hexColorSchema,
+  buttonColor: hexColorSchema,
+  buttonTextColor: hexColorSchema,
+  headingColor: hexColorSchema,
+  paragraphColor: hexColorSchema,
+  cardColor: hexColorSchema,
+  priceColor: hexColorSchema,
+  discountColor: hexColorSchema,
+  linkColor: hexColorSchema,
+  linkHoverColor: hexColorSchema,
+  accentColor: hexColorSchema,
+});
+
+export const ThemeSettingsSchema = z.object({
+  draft: ThemeColorsSchema,
+  published: ThemeColorsSchema,
+  updatedAt: z.string().trim().max(40).optional(),
+});
+
+export const BannerItemSchema = z
+  .object({
+    id: z.string().trim().min(1).max(80),
+    title: z.string().trim().min(1, 'Banner title is required.').max(180),
+    titleBn: z.string().trim().max(220).optional(),
+    subtitle: z.string().trim().max(400).optional(),
+    subtitleBn: z.string().trim().max(500).optional(),
+    desktopImageUrl: safeMediaUrlSchema.refine((v) => v.length > 0, {
+      message: 'Desktop banner image is required.',
+    }),
+    mobileImageUrl: safeMediaUrlSchema.optional(),
+    ctaText: z.string().trim().max(80).optional(),
+    ctaTextBn: z.string().trim().max(100).optional(),
+    ctaUrl: safeNavHrefSchema.optional(),
+    position: z.enum(['hero', 'homepage-mid', 'shop-top', 'promo-strip']),
+    startsAt: z.string().trim().max(40).optional(),
+    expiresAt: z.string().trim().max(40).optional(),
+    active: z.boolean(),
+    sortOrder: z.number().int().min(0).max(200),
+  })
+  .superRefine((b, ctx) => {
+    if (b.startsAt && b.expiresAt) {
+      const s = Date.parse(b.startsAt);
+      const e = Date.parse(b.expiresAt);
+      if (Number.isNaN(s) || Number.isNaN(e) || s > e) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expiresAt'],
+          message: 'Banner end date/time must be after start date/time.',
+        });
+      }
+    }
+  });
 
 export const DeliveryZoneConfigSchema = z.object({
   id: z.string().trim().min(1).max(60),
@@ -643,13 +849,23 @@ export const PaymentSettingsSchema = z.object({
 export const SettingsUpdateSchema = z.object({
   storeName: z.string().trim().min(2).max(80),
   logoMark: z.string().trim().min(1).max(4),
+  logoUrl: safeMediaUrlSchema.optional(),
+  footerLogoUrl: safeMediaUrlSchema.optional(),
+  faviconUrl: safeMediaUrlSchema.optional(),
+  tagline: z.string().trim().max(180).optional(),
+  taglineBn: z.string().trim().max(220).optional(),
   announcementText: z.string().trim().max(240),
+  announcementTextBn: z.string().trim().max(280).optional(),
   showAnnouncement: z.boolean(),
   footerEnabled: z.boolean().optional(),
   heroHeadline: z.string().trim().min(4).max(160),
+  heroHeadlineBn: z.string().trim().max(200).optional(),
   heroSubtitle: z.string().trim().min(10).max(500),
+  heroSubtitleBn: z.string().trim().max(600).optional(),
   accentPreset: z.enum(['rosewood', 'plum', 'coral']),
   typographyPreset: z.enum(['editorial', 'modern']),
+  themeSettings: ThemeSettingsSchema.optional(),
+  banners: z.array(BannerItemSchema).max(40).optional(),
   homepageSections: z.array(HomepageSectionConfigSchema).min(1),
   navigationItems: z.array(NavigationItemSchema).optional(),
   wishlistEnabled: z.boolean().optional(),
@@ -677,7 +893,47 @@ export const SettingsUpdateSchema = z.object({
     facebook: safeMediaUrlSchema.optional(),
     tiktok: safeMediaUrlSchema.optional(),
     whatsapp: safeMediaUrlSchema.optional(),
+    youtube: safeMediaUrlSchema.optional(),
   }),
+  staticPages: z
+    .record(
+      z.enum(['about', 'contact', 'faq', 'privacy', 'terms', 'shipping', 'returns']),
+      z.object({
+        title: z.string().trim().min(1).max(160),
+        titleBn: z.string().trim().max(200).optional(),
+        subtitle: z.string().trim().max(300).optional(),
+        subtitleBn: z.string().trim().max(360).optional(),
+        body: z.string().trim().max(16000),
+        bodyBn: z.string().trim().max(16000).optional(),
+        seoTitle: z.string().trim().max(160).optional(),
+        seoTitleBn: z.string().trim().max(200).optional(),
+        seoDescription: z.string().trim().max(320).optional(),
+        seoDescriptionBn: z.string().trim().max(360).optional(),
+        updatedAt: z.string().trim().max(40).optional(),
+      })
+    )
+    .optional(),
+  notificationSettings: z
+    .object({
+      orderConfirmationEmail: z.boolean(),
+      lowStockAlerts: z.boolean(),
+      reviewModerationAlerts: z.boolean(),
+      alertEmail: z.string().trim().email().optional().or(z.literal('')),
+      alertPhone: z.string().trim().max(40).optional(),
+    })
+    .optional(),
+  languageSettings: z
+    .object({
+      banglaEnabled: z.boolean().default(true),
+      defaultLocale: z.enum(['en', 'bn']),
+      customTranslations: z
+        .object({
+          en: z.record(z.string(), z.string().max(400)).optional(),
+          bn: z.record(z.string(), z.string().max(400)).optional(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export const ProductReviewInputSchema = z.object({
@@ -688,6 +944,9 @@ export const ProductReviewInputSchema = z.object({
   comment: z.string().trim().min(10, 'Please share at least 10 characters in your review.').max(1000),
   skinType: z.string().trim().max(60).optional(),
   orderId: z.string().trim().max(40).optional(),
+  customerPhone: BangladeshPhoneSchema.optional(),
+  customerId: z.string().trim().max(80).optional(),
+  images: z.array(safeMediaUrlSchema).max(4).optional(),
 });
 
 export const ReviewModerationSchema = z.object({
@@ -711,7 +970,9 @@ export const MediaPresignSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/, 'Filename may only contain letters, numbers, dots, dashes, and underscores.'),
   contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   sizeBytes: z.number().int().positive().max(5 * 1024 * 1024, 'Max image size is 5 MB.'),
-  folder: z.enum(['products', 'categories', 'brands', 'skin-types', 'skin-concerns', 'banners']).optional(),
+  folder: z
+    .enum(['products', 'categories', 'brands', 'skin-types', 'skin-concerns', 'banners', 'branding', 'pages'])
+    .optional(),
 });
 
 export const PurchaseEntryInputSchema = z.object({

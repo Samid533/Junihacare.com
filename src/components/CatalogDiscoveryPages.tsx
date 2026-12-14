@@ -29,6 +29,11 @@ import {
   productMatchesSkinType,
 } from '../utils/skinTaxonomyHelpers';
 import { getStartingPriceInfo } from '../utils/productHelpers';
+import {
+  getBannersForPosition,
+  isSafeNavigationHref,
+  pickLocalized,
+} from '../utils/websiteHelpers';
 import { CatalogSection } from './CatalogSection';
 import { ComboOffersSection } from './ComboOffersSection';
 import { ProductCard } from './ProductCard';
@@ -40,7 +45,10 @@ interface BreadcrumbItem {
 
 function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }) {
   return (
-    <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[#754C62]">
+    <nav
+      aria-label="Breadcrumb"
+      className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-[var(--jc-paragraph)]"
+    >
       {items.map((item, idx) => (
         <span key={`${item.label}-${idx}`} className="inline-flex items-center gap-1.5">
           {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-[#B48A9E]" aria-hidden="true" />}
@@ -48,12 +56,12 @@ function PageBreadcrumbs({ items }: { items: BreadcrumbItem[] }) {
             <button
               type="button"
               onClick={item.onClick}
-              className="font-medium text-[#754C62] hover:text-[var(--jc-accent)] hover:underline"
+              className="font-medium text-[var(--jc-paragraph)] hover:text-[var(--jc-link-hover)] hover:underline"
             >
               {item.label}
             </button>
           ) : (
-            <span className="font-semibold text-[#57243F]">{item.label}</span>
+            <span className="font-semibold text-[var(--jc-heading)]">{item.label}</span>
           )}
         </span>
       ))}
@@ -118,7 +126,12 @@ function SkinTaxonomyBadgeVisual({
 }
 
 export function ShopAllPage() {
-  const { navigateToView, t } = useStore();
+  const { settings, locale, banglaEnabled, navigateToView, navigateToTarget, t } = useStore();
+  const shopTopBanners = useMemo(
+    () => getBannersForPosition(settings.banners, 'shop-top'),
+    [settings.banners]
+  );
+
   return (
     <div className="mx-auto max-w-6xl px-4 pt-8 sm:px-6">
       <PageBreadcrumbs
@@ -127,6 +140,97 @@ export function ShopAllPage() {
           { label: t.nav.shop },
         ]}
       />
+
+      {shopTopBanners.length > 0 && (
+        <div className="mb-6 space-y-4">
+          {shopTopBanners.map((banner) => {
+            const title = pickLocalized(banner.title, banner.titleBn, locale, banglaEnabled);
+            const subtitle = pickLocalized(
+              banner.subtitle,
+              banner.subtitleBn,
+              locale,
+              banglaEnabled
+            );
+            const ctaLabel = pickLocalized(
+              banner.ctaText,
+              banner.ctaTextBn,
+              locale,
+              banglaEnabled
+            );
+            const canClick = Boolean(banner.ctaUrl && isSafeNavigationHref(banner.ctaUrl));
+
+            return (
+              <div
+                key={banner.id}
+                className="relative overflow-hidden rounded-2xl border border-[#E9DCE2] bg-[var(--jc-secondary)]/55"
+              >
+                {banner.desktopImageUrl ? (
+                  <div className="relative min-h-[160px] sm:min-h-[190px]">
+                    <picture>
+                      {banner.mobileImageUrl && (
+                        <source media="(max-width: 639px)" srcSet={banner.mobileImageUrl} />
+                      )}
+                      <img
+                        src={banner.desktopImageUrl}
+                        alt={title}
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 h-full w-full object-cover"
+                      />
+                    </picture>
+                    <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-black/40 to-black/15" />
+                    <div className="relative z-10 flex flex-col justify-between gap-4 p-6 text-white sm:flex-row sm:items-center sm:p-8">
+                      <div className="max-w-xl">
+                        <h2 className="font-editorial text-2xl font-semibold sm:text-3xl">
+                          {title}
+                        </h2>
+                        {subtitle && (
+                          <p className="mt-1.5 text-xs leading-relaxed text-white/90 sm:text-sm">
+                            {subtitle}
+                          </p>
+                        )}
+                      </div>
+                      {ctaLabel && canClick && (
+                        <button
+                          type="button"
+                          onClick={() => navigateToTarget(banner.ctaUrl)}
+                          className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)] whitespace-nowrap self-start sm:self-auto"
+                        >
+                          <span>{ctaLabel}</span>
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col justify-between gap-4 p-6 sm:flex-row sm:items-center sm:p-8">
+                    <div className="max-w-xl">
+                      <h2 className="font-editorial text-2xl font-semibold text-[var(--jc-heading)] sm:text-3xl">
+                        {title}
+                      </h2>
+                      {subtitle && (
+                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--jc-paragraph)] sm:text-sm">
+                          {subtitle}
+                        </p>
+                      )}
+                    </div>
+                    {ctaLabel && canClick && (
+                      <button
+                        type="button"
+                        onClick={() => navigateToTarget(banner.ctaUrl)}
+                        className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)] whitespace-nowrap self-start sm:self-auto"
+                      >
+                        <span>{ctaLabel}</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <CatalogSection showHeader={true} />
     </div>
   );
@@ -140,6 +244,7 @@ export function CategoriesDirectoryPage() {
     navigateToView,
     isCatalogLoading,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
   const [catSearch, setCatSearch] = useState('');
@@ -184,10 +289,10 @@ export function CategoriesDirectoryPage() {
       <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-2xl">
           <p className="text-xs font-medium text-[var(--jc-accent)]">Curated Departments</p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             Browse Beauty by Category
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-[#754C62]">
+          <p className="mt-3 text-sm leading-relaxed text-[var(--jc-paragraph)]">
             Explore skincare steps, sun care, lip &amp; beauty essentials, and curated edits organized
             directly from our live catalog.
           </p>
@@ -195,7 +300,7 @@ export function CategoriesDirectoryPage() {
 
         <div className="relative w-full sm:w-72">
           <Search
-            className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#754C62]"
+            className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--jc-paragraph)]"
             aria-hidden="true"
           />
           <input
@@ -204,7 +309,7 @@ export function CategoriesDirectoryPage() {
             onChange={(e) => setCatSearch(e.target.value)}
             placeholder="Find a category..."
             aria-label="Filter categories"
-            className="min-h-[42px] w-full rounded-lg border border-[#E9DCE2] bg-white pr-3 pl-9 text-xs text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
+            className="min-h-[42px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] pr-3 pl-9 text-xs text-[var(--jc-heading)] focus:border-[var(--jc-accent)] focus:outline-none"
           />
         </div>
       </div>
@@ -214,19 +319,19 @@ export function CategoriesDirectoryPage() {
           {[1, 2, 3, 4, 5, 6].map((n) => (
             <div
               key={n}
-              className="h-52 animate-pulse rounded-2xl border border-[#E9DCE2] bg-white p-6"
+              className="h-52 animate-pulse rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-6"
             />
           ))}
         </div>
       ) : visibleBranches.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white p-10 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-10 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
             No categories matched “{catSearch}”
           </p>
           <button
             type="button"
             onClick={() => setCatSearch('')}
-            className="mt-4 inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+            className="mt-4 inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             Show All Categories
           </button>
@@ -238,12 +343,18 @@ export function CategoriesDirectoryPage() {
             const branchProducts = activeProducts.filter((p) =>
               productMatchesCategoryBranch(p, activeCategories, cat.id, true)
             );
-            const displayTitle = locale === 'bn' && cat.nameBn ? cat.nameBn : cat.name;
+            const displayTitle = pickLocalized(cat.name, cat.nameBn, locale, banglaEnabled);
+            const displayDesc = pickLocalized(
+              cat.description,
+              cat.descriptionBn,
+              locale,
+              banglaEnabled
+            );
 
             return (
               <div
                 key={cat.id}
-                className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-[#E9DCE2] bg-white transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
+                className="group flex flex-col justify-between overflow-hidden rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
               >
                 <button
                   type="button"
@@ -251,17 +362,17 @@ export function CategoriesDirectoryPage() {
                   className="text-left focus-visible:outline-none"
                 >
                   {cat.imageUrl ? (
-                    <div className="aspect-[16/9] w-full overflow-hidden border-b border-[#F2F0F1] bg-[#EDE9D0]/45">
+                    <div className="aspect-[16/9] w-full overflow-hidden border-b border-[#F2F0F1] bg-[var(--jc-secondary)]/45">
                       <img
                         src={cat.imageUrl}
-                        alt={cat.name}
+                        alt={displayTitle}
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                     </div>
                   ) : (
                     <div className="flex aspect-[16/9] w-full items-center justify-between border-b border-[#F2F0F1] bg-[#F8DDE9]/45 px-6">
-                      <span className="font-editorial text-4xl font-semibold text-[#57243F]/30">
+                      <span className="font-editorial text-4xl font-semibold text-[var(--jc-heading)]/30">
                         {cat.name.slice(0, 2).toUpperCase()}
                       </span>
                       <FolderTree className="h-5 w-5 text-[var(--jc-accent)]/60" aria-hidden="true" />
@@ -269,7 +380,7 @@ export function CategoriesDirectoryPage() {
                   )}
 
                   <div className="p-5 pb-3">
-                    <div className="flex items-center justify-between gap-2 text-xs text-[#754C62]">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--jc-paragraph)]">
                       <span className="font-mono text-[11px] text-[var(--jc-accent)]">
                         /categories/{cat.slug}
                       </span>
@@ -278,15 +389,15 @@ export function CategoriesDirectoryPage() {
                         {branchProducts.length === 1 ? 'Product' : 'Products'}
                       </span>
                     </div>
-                    <h2 className="font-editorial mt-1.5 text-2xl font-semibold text-[#57243F] group-hover:text-[var(--jc-accent)]">
+                    <h2 className="font-editorial mt-1.5 text-2xl font-semibold text-[var(--jc-heading)] group-hover:text-[var(--jc-accent)]">
                       {displayTitle}
                     </h2>
-                    {cat.nameBn && locale === 'en' && (
-                      <p className="mt-0.5 text-xs text-[#754C62]">{cat.nameBn}</p>
+                    {banglaEnabled && cat.nameBn && locale === 'en' && (
+                      <p className="mt-0.5 text-xs text-[var(--jc-paragraph)]">{cat.nameBn}</p>
                     )}
-                    {cat.description && (
-                      <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[#754C62]">
-                        {cat.description}
+                    {displayDesc && (
+                      <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[var(--jc-paragraph)]">
+                        {displayDesc}
                       </p>
                     )}
                   </div>
@@ -300,11 +411,14 @@ export function CategoriesDirectoryPage() {
                           key={sub.category.id}
                           type="button"
                           onClick={() => openCategoryBySlug(sub.category.slug)}
-                          className="rounded-md border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 py-1 text-[11px] font-medium text-[#57243F] transition-colors hover:border-[var(--jc-accent)] hover:bg-[#F8DDE9]"
+                          className="rounded-md border border-[#E9DCE2] bg-[var(--jc-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--jc-heading)] transition-colors hover:border-[var(--jc-accent)] hover:bg-[#F8DDE9]"
                         >
-                          {locale === 'bn' && sub.category.nameBn
-                            ? sub.category.nameBn
-                            : sub.category.name}
+                          {pickLocalized(
+                            sub.category.name,
+                            sub.category.nameBn,
+                            locale,
+                            banglaEnabled
+                          )}
                         </button>
                       ))}
                     </div>
@@ -313,7 +427,7 @@ export function CategoriesDirectoryPage() {
                   <button
                     type="button"
                     onClick={() => openCategoryBySlug(cat.slug)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-accent)] hover:underline"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
                   >
                     <span>Explore {displayTitle}</span>
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
@@ -338,6 +452,7 @@ export function CategoryDetailPage() {
     openCategoryBySlug,
     openCatalogView,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -453,8 +568,18 @@ export function CategoryDetailPage() {
     );
   }
 
-  const displayTitle =
-    locale === 'bn' && currentCategory.nameBn ? currentCategory.nameBn : currentCategory.name;
+  const displayTitle = pickLocalized(
+    currentCategory.name,
+    currentCategory.nameBn,
+    locale,
+    banglaEnabled
+  );
+  const displayDesc = pickLocalized(
+    currentCategory.description,
+    currentCategory.descriptionBn,
+    locale,
+    banglaEnabled
+  );
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -463,7 +588,7 @@ export function CategoryDetailPage() {
           { label: t.nav.home, onClick: () => navigateToView('home') },
           { label: t.nav.categories, onClick: () => navigateToView('categories') },
           ...breadcrumbs.map((crumb, idx) => ({
-            label: locale === 'bn' && crumb.nameBn ? crumb.nameBn : crumb.name,
+            label: pickLocalized(crumb.name, crumb.nameBn, locale, banglaEnabled),
             onClick:
               idx < breadcrumbs.length - 1
                 ? () => {
@@ -476,10 +601,10 @@ export function CategoryDetailPage() {
       />
 
       {/* Dynamic Category Hero Header */}
-      <div className="overflow-hidden rounded-2xl border border-[#E9DCE2] bg-white">
+      <div className="overflow-hidden rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)]">
         <div className="grid grid-cols-1 items-center gap-6 p-6 sm:p-8 lg:grid-cols-12">
           <div className={currentCategory.imageUrl ? 'lg:col-span-8' : 'lg:col-span-12'}>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#754C62]">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--jc-paragraph)]">
               <span className="font-medium text-[var(--jc-accent)]">Category Collection</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono">/categories/{currentCategory.slug}</span>
@@ -489,24 +614,24 @@ export function CategoryDetailPage() {
                 {baseCategoryProducts.length === 1 ? 'Product' : 'Products'}
               </span>
             </div>
-            <h1 className="font-editorial mt-1.5 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+            <h1 className="font-editorial mt-1.5 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
               {displayTitle}
             </h1>
-            {currentCategory.nameBn && locale === 'en' && (
-              <p className="mt-1 text-sm text-[#754C62]">{currentCategory.nameBn}</p>
+            {banglaEnabled && currentCategory.nameBn && locale === 'en' && (
+              <p className="mt-1 text-sm text-[var(--jc-paragraph)]">{currentCategory.nameBn}</p>
             )}
-            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#754C62]">
-              {currentCategory.description ||
+            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--jc-paragraph)]">
+              {displayDesc ||
                 `Batch-verified ${currentCategory.name.toLowerCase()} essentials ready for Dhaka express and nationwide Bangladesh delivery.`}
             </p>
           </div>
 
           {currentCategory.imageUrl && (
             <div className="lg:col-span-4">
-              <div className="aspect-[4/3] overflow-hidden rounded-xl border border-[#E9DCE2] bg-[#EDE9D0]/45">
+              <div className="aspect-[4/3] overflow-hidden rounded-xl border border-[#E9DCE2] bg-[var(--jc-secondary)]/45">
                 <img
                   src={currentCategory.imageUrl}
-                  alt={currentCategory.name}
+                  alt={displayTitle}
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
@@ -519,7 +644,7 @@ export function CategoryDetailPage() {
       {/* Nested Subcategories or Sibling Quick Links */}
       {siblingOrRootSwitcher.length > 0 && (
         <div className="mt-5">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#754C62]">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--jc-paragraph)]">
             {directChildren.length > 0
               ? `Subcategories inside ${displayTitle}`
               : 'Related Categories'}
@@ -535,11 +660,11 @@ export function CategoryDetailPage() {
                 }}
                 className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                   cat.id === currentCategory.id
-                    ? 'bg-[#57243F] text-white'
-                    : 'border border-[#E9DCE2] bg-white text-[#57243F] hover:border-[var(--jc-accent)] hover:bg-[#F8DDE9]'
+                    ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                    : 'border border-[#E9DCE2] bg-[var(--jc-card-bg)] text-[var(--jc-heading)] hover:border-[var(--jc-accent)] hover:bg-[#F8DDE9]'
                 }`}
               >
-                {locale === 'bn' && cat.nameBn ? cat.nameBn : cat.name}
+                {pickLocalized(cat.name, cat.nameBn, locale, banglaEnabled)}
               </button>
             ))}
           </div>
@@ -548,7 +673,7 @@ export function CategoryDetailPage() {
 
       {/* Filter & Sort Controls */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-[#E9DCE2] pb-4">
-        <p className="text-xs text-[#754C62] tabular-nums">
+        <p className="text-xs text-[var(--jc-paragraph)] tabular-nums">
           Showing {categoryProducts.length} {categoryProducts.length === 1 ? 'item' : 'items'}
         </p>
 
@@ -557,7 +682,7 @@ export function CategoryDetailPage() {
             value={brandFilter}
             onChange={(e) => setBrandFilter(e.target.value)}
             aria-label="Filter category by brand"
-            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
+            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)] focus:border-[var(--jc-accent)] focus:outline-none"
           >
             {brandsInCategory.map((b) => (
               <option key={b} value={b}>
@@ -570,7 +695,7 @@ export function CategoryDetailPage() {
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             aria-label="Sort category products"
-            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
+            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)] focus:border-[var(--jc-accent)] focus:outline-none"
           >
             <option value="featured">Featured</option>
             <option value="price-asc">Price: Low to High</option>
@@ -588,8 +713,8 @@ export function CategoryDetailPage() {
 
       {categoryProducts.length === 0 ? (
         currentCategory.slug !== 'combo-offers' ? (
-          <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-12 text-center">
-            <p className="font-editorial text-2xl font-semibold text-[#57243F]">
+          <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-12 text-center">
+            <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
               {brandFilter === 'All'
                 ? `No products assigned to ${displayTitle} yet`
                 : 'No items match the selected brand filter'}
@@ -599,7 +724,7 @@ export function CategoryDetailPage() {
                 <button
                   type="button"
                   onClick={() => setBrandFilter('All')}
-                  className="inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+                  className="inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
                 >
                   Show All in {displayTitle}
                 </button>
@@ -607,7 +732,7 @@ export function CategoryDetailPage() {
                 <button
                   type="button"
                   onClick={() => navigateToView('categories')}
-                  className="inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+                  className="inline-flex min-h-[40px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
                 >
                   Browse Other Categories
                 </button>
@@ -637,6 +762,7 @@ export function BrandDetailPage() {
     openBrandBySlug,
     openCatalogView,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -730,9 +856,8 @@ export function BrandDetailPage() {
     );
   }
 
-  const displayName = locale === 'bn' && brand.nameBn ? brand.nameBn : brand.name;
-  const displayDesc =
-    locale === 'bn' && brand.descriptionBn ? brand.descriptionBn : brand.description;
+  const displayName = pickLocalized(brand.name, brand.nameBn, locale, banglaEnabled);
+  const displayDesc = pickLocalized(brand.description, brand.descriptionBn, locale, banglaEnabled);
   const hasSafeWebsite = brand.websiteUrl && /^https?:\/\//i.test(brand.websiteUrl);
 
   return (
@@ -753,7 +878,7 @@ export function BrandDetailPage() {
           <div className="relative aspect-[21/6] min-h-[160px] w-full overflow-hidden border-b border-[#E9DCE2]">
             <img
               src={brand.bannerUrl}
-              alt={`${brand.name} collection banner`}
+              alt={`${displayName} collection banner`}
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
@@ -767,14 +892,14 @@ export function BrandDetailPage() {
               <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#E9DCE2] bg-white p-1.5">
                 <img
                   src={brand.logoUrl}
-                  alt={`${brand.name} logo`}
+                  alt={`${displayName} logo`}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoImgError(true)}
                   className="h-full w-full object-contain"
                 />
               </span>
             ) : (
-              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[#E9DCE2] bg-[#FFF9F5] font-editorial text-2xl font-semibold text-[#57243F]">
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-[#E9DCE2] bg-[var(--jc-bg)] font-editorial text-2xl font-semibold text-[#57243F]">
                 {brand.logoMark}
               </span>
             )}
@@ -796,7 +921,7 @@ export function BrandDetailPage() {
               <h1 className="font-editorial mt-1 text-3xl font-semibold text-[#57243F] sm:text-4xl">
                 {displayName}
               </h1>
-              {brand.nameBn && locale === 'en' && (
+              {banglaEnabled && brand.nameBn && locale === 'en' && (
                 <p className="mt-0.5 text-sm text-[#754C62]">{brand.nameBn}</p>
               )}
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#754C62]">
@@ -820,7 +945,7 @@ export function BrandDetailPage() {
             <button
               type="button"
               onClick={() => navigateToView('brands')}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#57243F] px-4 text-xs font-semibold text-white hover:bg-[var(--jc-accent)]"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[var(--jc-btn-bg)] px-4 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>All Brands</span>
@@ -842,18 +967,18 @@ export function BrandDetailPage() {
             }}
             className={`min-h-[36px] rounded-lg px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
               b.id === brand.id
-                ? 'bg-[#57243F] text-white'
-                : 'bg-[#F2F0F1] text-[#57243F] hover:bg-[#F8DDE9]'
+                ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                : 'bg-[#F2F0F1] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
             }`}
           >
-            {locale === 'bn' && b.nameBn ? b.nameBn : b.name}
+            {pickLocalized(b.name, b.nameBn, locale, banglaEnabled)}
           </button>
         ))}
       </div>
 
       {/* Filter & Sort Controls */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-[#E9DCE2] pb-4">
-        <p className="text-xs text-[#754C62] tabular-nums">
+        <p className="text-xs text-[var(--jc-paragraph)] tabular-nums">
           Showing {brandProducts.length} {brandProducts.length === 1 ? 'item' : 'items'}
         </p>
 
@@ -863,7 +988,7 @@ export function BrandDetailPage() {
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter brand products by category"
-              className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
+              className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)] focus:border-[var(--jc-accent)] focus:outline-none"
             >
               {categoriesInBrand.map((c) => (
                 <option key={c} value={c}>
@@ -877,7 +1002,7 @@ export function BrandDetailPage() {
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             aria-label="Sort brand products"
-            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
+            className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)] focus:border-[var(--jc-accent)] focus:outline-none"
           >
             <option value="featured">Featured</option>
             <option value="price-asc">Price: Low to High</option>
@@ -888,11 +1013,11 @@ export function BrandDetailPage() {
       </div>
 
       {brandProducts.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-12 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-12 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
             No products listed under {displayName} yet
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             New authentic shipments are arriving soon. Explore our other curated beauty houses or
             browse the full catalog.
           </p>
@@ -900,14 +1025,14 @@ export function BrandDetailPage() {
             <button
               type="button"
               onClick={() => navigateToView('brands')}
-              className="min-h-[40px] rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+              className="min-h-[40px] rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
             >
               Explore Other Brands
             </button>
             <button
               type="button"
               onClick={openCatalogView}
-              className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-5 text-xs font-semibold text-[#57243F]"
+              className="min-h-[40px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] px-5 text-xs font-semibold text-[var(--jc-heading)]"
             >
               Shop Full Catalog
             </button>
@@ -932,6 +1057,7 @@ export function SkinTypesDirectoryPage() {
     navigateToView,
     isCatalogLoading,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -947,13 +1073,15 @@ export function SkinTypesDirectoryPage() {
       <div className="flex flex-col gap-4 border-b border-[#E9DCE2] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-2xl">
           <p className="text-xs font-medium text-[var(--jc-accent)]">
-            {locale === 'bn' ? 'আপনার ত্বক, আপনার রুটিন' : 'Your Beauty, Your Routine'}
+            {banglaEnabled && locale === 'bn'
+              ? 'আপনার ত্বক, আপনার রুটিন'
+              : 'Your Beauty, Your Routine'}
           </p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             {t.nav.skinTypes}
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-[#754C62]">
-            {locale === 'bn'
+          <p className="mt-3 text-sm leading-relaxed text-[var(--jc-paragraph)]">
+            {banglaEnabled && locale === 'bn'
               ? 'প্রতিটি প্রোডাক্টের ফর্মুলা ও টেক্সচার তথ্য অনুযায়ী ত্বকের ধরন ভেদে কসমেটিক পছন্দগুলো দেখে নিন।'
               : 'Explore authentic skincare and cosmetic formulas matched by product label information and texture notes for everyday comfort.'}
           </p>
@@ -962,7 +1090,7 @@ export function SkinTypesDirectoryPage() {
         <button
           type="button"
           onClick={() => navigateToView('skin-concerns')}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-white px-4 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)] self-start sm:self-auto whitespace-nowrap"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-4 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)] self-start sm:self-auto whitespace-nowrap"
         >
           <span>{t.nav.skinConcerns}</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -972,37 +1100,41 @@ export function SkinTypesDirectoryPage() {
       {isCatalogLoading ? (
         <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((n) => (
-            <div key={n} className="h-48 animate-pulse rounded-2xl border border-[#E9DCE2] bg-white/70" />
+            <div key={n} className="h-48 animate-pulse rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)]/70" />
           ))}
         </div>
       ) : activeSkinTypes.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white p-10 text-center text-sm text-[#754C62]">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-10 text-center text-sm text-[var(--jc-paragraph)]">
           No active skin type profiles are currently published.
         </div>
       ) : (
         <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {activeSkinTypes.map((item) => {
             const count = activeProducts.filter((p) => productMatchesSkinType(p, item)).length;
-            const displayName = locale === 'bn' && item.nameBn ? item.nameBn : item.name;
-            const displayDesc =
-              locale === 'bn' && item.descriptionBn ? item.descriptionBn : item.description;
+            const displayName = pickLocalized(item.name, item.nameBn, locale, banglaEnabled);
+            const displayDesc = pickLocalized(
+              item.description,
+              item.descriptionBn,
+              locale,
+              banglaEnabled
+            );
 
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => openSkinTypeBySlug(item.slug)}
-                className="group flex flex-col justify-between rounded-2xl border border-[#E9DCE2] bg-white p-6 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
+                className="group flex flex-col justify-between rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-6 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <SkinTaxonomyBadgeVisual
                       imageUrl={item.imageUrl}
                       iconKey={item.iconKey}
-                      alt={item.name}
+                      alt={displayName}
                       fallbackTone="blush"
                     />
-                    <span className="text-xs font-medium text-[#754C62] tabular-nums">
+                    <span className="text-xs font-medium text-[var(--jc-paragraph)] tabular-nums">
                       {count} {count === 1 ? 'item' : 'items'}
                     </span>
                   </div>
@@ -1012,18 +1144,18 @@ export function SkinTypesDirectoryPage() {
                       {item.climateNote}
                     </p>
                   )}
-                  <h2 className="font-editorial mt-1 text-2xl font-semibold text-[#57243F] group-hover:text-[var(--jc-accent)]">
+                  <h2 className="font-editorial mt-1 text-2xl font-semibold text-[var(--jc-heading)] group-hover:text-[var(--jc-accent)]">
                     {displayName}
                   </h2>
-                  {locale === 'en' && item.nameBn && (
-                    <p className="mt-0.5 text-xs text-[#754C62]">{item.nameBn}</p>
+                  {banglaEnabled && locale === 'en' && item.nameBn && (
+                    <p className="mt-0.5 text-xs text-[var(--jc-paragraph)]">{item.nameBn}</p>
                   )}
-                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[#754C62]">
+                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--jc-paragraph)]">
                     {displayDesc}
                   </p>
                 </div>
 
-                <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-accent)]">
+                <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-link)] group-hover:text-[var(--jc-link-hover)]">
                   <span>View Suitable Products</span>
                   <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                 </span>
@@ -1033,8 +1165,8 @@ export function SkinTypesDirectoryPage() {
         </div>
       )}
 
-      <div className="mt-10 rounded-2xl border border-[#E9DCE2] bg-white p-5 text-xs leading-relaxed text-[#754C62]">
-        <strong className="text-[#57243F]">Cosmetic Product Info Notice:</strong> Skin type pairings
+      <div className="mt-10 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-5 text-xs leading-relaxed text-[var(--jc-paragraph)]">
+        <strong className="text-[var(--jc-heading)]">Cosmetic Product Info Notice:</strong> Skin type pairings
         reflect manufacturer cosmetic product labels, textures, and listed ingredients. Juniha Care
         offers cosmetic beauty essentials only and does not provide medical advice, diagnosis, or
         treatment for skin conditions.
@@ -1053,6 +1185,7 @@ export function SkinTypeDetailPage() {
     openSkinTypeBySlug,
     openCatalogView,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -1141,12 +1274,18 @@ export function SkinTypeDetailPage() {
     );
   }
 
-  const displayName =
-    locale === 'bn' && currentRecord.nameBn ? currentRecord.nameBn : currentRecord.name;
-  const displayDesc =
-    locale === 'bn' && currentRecord.descriptionBn
-      ? currentRecord.descriptionBn
-      : currentRecord.description;
+  const displayName = pickLocalized(
+    currentRecord.name,
+    currentRecord.nameBn,
+    locale,
+    banglaEnabled
+  );
+  const displayDesc = pickLocalized(
+    currentRecord.description,
+    currentRecord.descriptionBn,
+    locale,
+    banglaEnabled
+  );
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -1158,13 +1297,13 @@ export function SkinTypeDetailPage() {
         ]}
       />
 
-      <div className="rounded-2xl border border-[#E9DCE2] bg-white p-6 sm:p-8">
+      <div className="rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-6 sm:p-8">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-4">
             <SkinTaxonomyBadgeVisual
               imageUrl={currentRecord.imageUrl}
               iconKey={currentRecord.iconKey}
-              alt={currentRecord.name}
+              alt={displayName}
               fallbackTone="blush"
             />
             <div>
@@ -1173,13 +1312,13 @@ export function SkinTypeDetailPage() {
                   {currentRecord.climateNote}
                 </p>
               )}
-              <h1 className="font-editorial mt-0.5 text-3xl font-semibold text-[#57243F] sm:text-4xl">
+              <h1 className="font-editorial mt-0.5 text-3xl font-semibold text-[var(--jc-heading)] sm:text-4xl">
                 {displayName}
               </h1>
-              {locale === 'en' && currentRecord.nameBn && (
-                <p className="mt-0.5 text-xs text-[#754C62]">{currentRecord.nameBn}</p>
+              {banglaEnabled && locale === 'en' && currentRecord.nameBn && (
+                <p className="mt-0.5 text-xs text-[var(--jc-paragraph)]">{currentRecord.nameBn}</p>
               )}
-              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#754C62]">
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--jc-paragraph)]">
                 {displayDesc}
               </p>
             </div>
@@ -1188,14 +1327,14 @@ export function SkinTypeDetailPage() {
           <button
             type="button"
             onClick={() => navigateToView('skin-types')}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-4 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] self-start whitespace-nowrap"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] px-4 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] self-start whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>All Skin Types</span>
           </button>
         </div>
 
-        <p className="mt-4 border-t border-[#F2F0F1] pt-3 text-[11px] leading-relaxed text-[#754C62]">
+        <p className="mt-4 border-t border-[#F2F0F1] pt-3 text-[11px] leading-relaxed text-[var(--jc-paragraph)]">
           Suitability tags reflect published cosmetic product texture and ingredient notes for
           everyday beauty routines—not medical claims or treatment advice.
         </p>
@@ -1215,11 +1354,11 @@ export function SkinTypeDetailPage() {
               }}
               className={`min-h-[36px] rounded-lg px-3.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 isCurrent
-                  ? 'bg-[#57243F] text-white'
-                  : 'bg-[#F2F0F1] text-[#57243F] hover:bg-[#F8DDE9]'
+                  ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                  : 'bg-[#F2F0F1] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
               }`}
             >
-              {locale === 'bn' && st.nameBn ? st.nameBn : st.name}
+              {pickLocalized(st.name, st.nameBn, locale, banglaEnabled)}
             </button>
           );
         })}
@@ -1227,7 +1366,7 @@ export function SkinTypeDetailPage() {
 
       {/* Filter & Sort Controls */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs font-medium text-[#754C62] tabular-nums">
+        <p className="text-xs font-medium text-[var(--jc-paragraph)] tabular-nums">
           Showing {displayedProducts.length} cosmetic{' '}
           {displayedProducts.length === 1 ? 'formula' : 'formulas'}
         </p>
@@ -1237,7 +1376,7 @@ export function SkinTypeDetailPage() {
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter by product category"
-              className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F]"
+              className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)]"
             >
               {availableCategories.map((cat) => (
                 <option key={cat} value={cat}>
@@ -1250,7 +1389,7 @@ export function SkinTypeDetailPage() {
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             aria-label="Sort matching products"
-            className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F]"
+            className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)]"
           >
             <option value="featured">Sort: Featured</option>
             <option value="price-asc">Price: Low to High</option>
@@ -1261,17 +1400,17 @@ export function SkinTypeDetailPage() {
       </div>
 
       {displayedProducts.length === 0 ? (
-        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-12 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
-            No active products linked to {currentRecord.name} yet
+        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-12 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
+            No active products linked to {displayName} yet
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Explore other skin types or return to the full beauty catalog.
           </p>
           <button
             type="button"
             onClick={openCatalogView}
-            className="mt-5 min-h-[40px] rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+            className="mt-5 min-h-[40px] rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             Browse Full Catalog
           </button>
@@ -1295,6 +1434,7 @@ export function SkinConcernsDirectoryPage() {
     navigateToView,
     isCatalogLoading,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -1310,13 +1450,15 @@ export function SkinConcernsDirectoryPage() {
       <div className="flex flex-col gap-4 border-b border-[#E9DCE2] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div className="max-w-2xl">
           <p className="text-xs font-medium text-[var(--jc-accent)]">
-            {locale === 'bn' ? 'দৈনন্দিন কসমেটিক যত্ন' : 'Targeted Cosmetic Care'}
+            {banglaEnabled && locale === 'bn'
+              ? 'দৈনন্দিন কসমেটিক যত্ন'
+              : 'Targeted Cosmetic Care'}
           </p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             {t.nav.skinConcerns}
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-[#754C62]">
-            {locale === 'bn'
+          <p className="mt-3 text-sm leading-relaxed text-[var(--jc-paragraph)]">
+            {banglaEnabled && locale === 'bn'
               ? 'উপাদান ও প্রোডাক্ট তথ্য অনুযায়ী আপনার পছন্দের বিউটি ও স্কিনকেয়ার প্রোডাক্ট খুঁজে নিন।'
               : 'Browse curated formulas organized around everyday cosmetic priorities—from gentle hydration and barrier comfort to excess oil balance and radiance.'}
           </p>
@@ -1325,7 +1467,7 @@ export function SkinConcernsDirectoryPage() {
         <button
           type="button"
           onClick={() => navigateToView('skin-types')}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-white px-4 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)] self-start sm:self-auto whitespace-nowrap"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-4 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)] self-start sm:self-auto whitespace-nowrap"
         >
           <span>{t.nav.skinTypes}</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1335,51 +1477,55 @@ export function SkinConcernsDirectoryPage() {
       {isCatalogLoading ? (
         <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="h-44 animate-pulse rounded-2xl border border-[#E9DCE2] bg-white/70" />
+            <div key={n} className="h-44 animate-pulse rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)]/70" />
           ))}
         </div>
       ) : activeSkinConcerns.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white p-10 text-center text-sm text-[#754C62]">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-10 text-center text-sm text-[var(--jc-paragraph)]">
           No active skin concerns are currently published.
         </div>
       ) : (
         <div className="mt-8 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {activeSkinConcerns.map((item) => {
             const count = activeProducts.filter((p) => productMatchesSkinConcern(p, item)).length;
-            const displayName = locale === 'bn' && item.nameBn ? item.nameBn : item.name;
-            const displayDesc =
-              locale === 'bn' && item.descriptionBn ? item.descriptionBn : item.description;
+            const displayName = pickLocalized(item.name, item.nameBn, locale, banglaEnabled);
+            const displayDesc = pickLocalized(
+              item.description,
+              item.descriptionBn,
+              locale,
+              banglaEnabled
+            );
 
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => openSkinConcernBySlug(item.slug)}
-                className="group flex flex-col justify-between rounded-2xl border border-[#E9DCE2] bg-white p-5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
+                className="group flex flex-col justify-between rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[#E9A3BD]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <SkinTaxonomyBadgeVisual
                       imageUrl={item.imageUrl}
                       iconKey={item.iconKey}
-                      alt={item.name}
+                      alt={displayName}
                       fallbackTone="lavender"
                     />
-                    <span className="text-[11px] font-medium text-[#754C62] tabular-nums">
+                    <span className="text-[11px] font-medium text-[var(--jc-paragraph)] tabular-nums">
                       {count} {count === 1 ? 'item' : 'items'}
                     </span>
                   </div>
-                  <h2 className="font-editorial mt-3 text-xl font-semibold text-[#57243F] group-hover:text-[var(--jc-accent)]">
+                  <h2 className="font-editorial mt-3 text-xl font-semibold text-[var(--jc-heading)] group-hover:text-[var(--jc-accent)]">
                     {displayName}
                   </h2>
-                  {locale === 'en' && item.nameBn && (
-                    <p className="mt-0.5 text-[11px] text-[#754C62]">{item.nameBn}</p>
+                  {banglaEnabled && locale === 'en' && item.nameBn && (
+                    <p className="mt-0.5 text-[11px] text-[var(--jc-paragraph)]">{item.nameBn}</p>
                   )}
-                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[#754C62]">
+                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-[var(--jc-paragraph)]">
                     {displayDesc}
                   </p>
                 </div>
-                <span className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-[var(--jc-accent)]">
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-[var(--jc-link)] group-hover:text-[var(--jc-link-hover)]">
                   <span>Explore Picks</span>
                   <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                 </span>
@@ -1389,7 +1535,7 @@ export function SkinConcernsDirectoryPage() {
         </div>
       )}
 
-      <div className="mt-10 rounded-2xl border border-[#D6C7E6] bg-[#E9E0F2]/45 p-5 text-xs leading-relaxed text-[#57243F]">
+      <div className="mt-10 rounded-2xl border border-[#D6C7E6] bg-[#E9E0F2]/45 p-5 text-xs leading-relaxed text-[var(--jc-heading)]">
         <strong>Non-Medical Cosmetic Disclaimer:</strong> Skin concern collections group cosmetic
         products by published ingredient highlights and finish notes. Products on Juniha Care are not
         intended to diagnose, treat, cure, or prevent medical skin conditions.
@@ -1408,6 +1554,7 @@ export function SkinConcernDetailPage() {
     openSkinConcernBySlug,
     openCatalogView,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -1496,12 +1643,18 @@ export function SkinConcernDetailPage() {
     );
   }
 
-  const displayName =
-    locale === 'bn' && currentRecord.nameBn ? currentRecord.nameBn : currentRecord.name;
-  const displayDesc =
-    locale === 'bn' && currentRecord.descriptionBn
-      ? currentRecord.descriptionBn
-      : currentRecord.description;
+  const displayName = pickLocalized(
+    currentRecord.name,
+    currentRecord.nameBn,
+    locale,
+    banglaEnabled
+  );
+  const displayDesc = pickLocalized(
+    currentRecord.description,
+    currentRecord.descriptionBn,
+    locale,
+    banglaEnabled
+  );
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -1513,13 +1666,13 @@ export function SkinConcernDetailPage() {
         ]}
       />
 
-      <div className="rounded-2xl border border-[#E9DCE2] bg-white p-6 sm:p-8">
+      <div className="rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-6 sm:p-8">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-4">
             <SkinTaxonomyBadgeVisual
               imageUrl={currentRecord.imageUrl}
               iconKey={currentRecord.iconKey}
-              alt={currentRecord.name}
+              alt={displayName}
               fallbackTone="lavender"
             />
             <div>
@@ -1528,13 +1681,13 @@ export function SkinConcernDetailPage() {
                   {currentRecord.routineHint}
                 </p>
               )}
-              <h1 className="font-editorial mt-0.5 text-3xl font-semibold text-[#57243F] sm:text-4xl">
+              <h1 className="font-editorial mt-0.5 text-3xl font-semibold text-[var(--jc-heading)] sm:text-4xl">
                 {displayName}
               </h1>
-              {locale === 'en' && currentRecord.nameBn && (
-                <p className="mt-0.5 text-xs text-[#754C62]">{currentRecord.nameBn}</p>
+              {banglaEnabled && locale === 'en' && currentRecord.nameBn && (
+                <p className="mt-0.5 text-xs text-[var(--jc-paragraph)]">{currentRecord.nameBn}</p>
               )}
-              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#754C62]">
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--jc-paragraph)]">
                 {displayDesc}
               </p>
             </div>
@@ -1543,14 +1696,14 @@ export function SkinConcernDetailPage() {
           <button
             type="button"
             onClick={() => navigateToView('skin-concerns')}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-4 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] self-start whitespace-nowrap"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] px-4 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] self-start whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>All Concerns</span>
           </button>
         </div>
 
-        <p className="mt-4 border-t border-[#F2F0F1] pt-3 text-[11px] leading-relaxed text-[#754C62]">
+        <p className="mt-4 border-t border-[#F2F0F1] pt-3 text-[11px] leading-relaxed text-[var(--jc-paragraph)]">
           Product suggestions reflect cosmetic product details and stated ingredients for daily
           skincare routines—not medical claims or cures for dermatological conditions.
         </p>
@@ -1570,11 +1723,11 @@ export function SkinConcernDetailPage() {
               }}
               className={`min-h-[36px] rounded-lg px-3.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 isCurrent
-                  ? 'bg-[#57243F] text-white'
-                  : 'bg-[#F2F0F1] text-[#57243F] hover:bg-[#F8DDE9]'
+                  ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                  : 'bg-[#F2F0F1] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
               }`}
             >
-              {locale === 'bn' && sc.nameBn ? sc.nameBn : sc.name}
+              {pickLocalized(sc.name, sc.nameBn, locale, banglaEnabled)}
             </button>
           );
         })}
@@ -1582,7 +1735,7 @@ export function SkinConcernDetailPage() {
 
       {/* Filter & Sort Controls */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs font-medium text-[#754C62] tabular-nums">
+        <p className="text-xs font-medium text-[var(--jc-paragraph)] tabular-nums">
           Showing {displayedProducts.length} cosmetic{' '}
           {displayedProducts.length === 1 ? 'formula' : 'formulas'}
         </p>
@@ -1592,7 +1745,7 @@ export function SkinConcernDetailPage() {
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter by product category"
-              className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F]"
+              className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)]"
             >
               {availableCategories.map((cat) => (
                 <option key={cat} value={cat}>
@@ -1605,7 +1758,7 @@ export function SkinConcernDetailPage() {
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             aria-label="Sort matching products"
-            className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-medium text-[#57243F]"
+            className="min-h-[38px] rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-medium text-[var(--jc-heading)]"
           >
             <option value="featured">Sort: Featured</option>
             <option value="price-asc">Price: Low to High</option>
@@ -1616,17 +1769,17 @@ export function SkinConcernDetailPage() {
       </div>
 
       {displayedProducts.length === 0 ? (
-        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-12 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
-            No active products linked to {currentRecord.name} yet
+        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-12 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
+            No active products linked to {displayName} yet
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Explore other cosmetic care priorities or return to the full beauty catalog.
           </p>
           <button
             type="button"
             onClick={openCatalogView}
-            className="mt-5 min-h-[40px] rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white"
+            className="mt-5 min-h-[40px] rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             Browse Full Catalog
           </button>
@@ -1655,10 +1808,10 @@ export function ComboOffersPage() {
         />
         <div className="max-w-2xl pb-4">
           <p className="text-xs font-medium text-[var(--jc-accent)]">{t.combos.kicker}</p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             {t.combos.title}
           </h1>
-          <p className="mt-2 text-sm text-[#754C62]">{t.combos.subtitle}</p>
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">{t.combos.subtitle}</p>
         </div>
       </div>
       <ComboOffersSection />
@@ -1692,17 +1845,17 @@ export function NewArrivalsPage() {
       <div className="flex flex-col gap-3 border-b border-[#E9DCE2] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-medium text-[var(--jc-accent)]">Fresh Air-Freight Arrivals</p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             New Arrivals
           </h1>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Latest international skincare and beauty restocks freshly unpacked in Dhaka.
           </p>
         </div>
         <button
           type="button"
           onClick={openCatalogView}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-accent)] hover:underline"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
         >
           <span>Filter Full Catalog</span>
           <ArrowRight className="h-3.5 w-3.5" />
@@ -1754,17 +1907,17 @@ export function BestSellersPage() {
       <div className="flex flex-col gap-3 border-b border-[#E9DCE2] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-medium text-[var(--jc-accent)]">Community Favorites</p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             Best Sellers
           </h1>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Most-reordered serums, sunscreens, and lip favorites trusted by Bangladeshi shoppers.
           </p>
         </div>
         <button
           type="button"
           onClick={openCatalogView}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-accent)] hover:underline"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
         >
           <span>Shop All Products</span>
           <ArrowRight className="h-3.5 w-3.5" />
@@ -1790,6 +1943,8 @@ export function SearchResultsPage() {
     openBrandDetail,
     openCategoryBySlug,
     navigateToView,
+    locale,
+    banglaEnabled,
     t,
   } = useStore();
 
@@ -1820,7 +1975,7 @@ export function SearchResultsPage() {
   const matchedBrands = useMemo(() => {
     if (!trimmed) return [];
     return activeBrands.filter((b) =>
-      `${b.name} ${b.origin} ${b.description}`.toLowerCase().includes(trimmed)
+      `${b.name} ${b.nameBn ?? ''} ${b.origin} ${b.description}`.toLowerCase().includes(trimmed)
     );
   }, [activeBrands, trimmed]);
 
@@ -1842,15 +1997,15 @@ export function SearchResultsPage() {
 
       <div className="max-w-2xl">
         <p className="text-xs font-medium text-[var(--jc-accent)]">Catalog Search</p>
-        <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+        <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
           {trimmed ? `Results for “${searchPageQuery.trim()}”` : 'Search Juniha Care'}
         </h1>
       </div>
 
-      <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-white p-4 shadow-xs">
+      <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-4 shadow-xs">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#754C62]"
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--jc-paragraph)]"
             aria-hidden="true"
           />
           <input
@@ -1859,28 +2014,28 @@ export function SearchResultsPage() {
             onChange={(e) => setSearchPageQuery(e.target.value)}
             placeholder={t.catalog.searchPlaceholder}
             aria-label="Search beauty catalog"
-            className="min-h-[46px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] pr-10 pl-10 text-sm text-[#57243F] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-white focus:outline-none"
+            className="min-h-[46px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-10 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
           />
           {searchPageQuery && (
             <button
               type="button"
               onClick={() => setSearchPageQuery('')}
               aria-label="Clear search query"
-              className="absolute top-1/2 right-3 -translate-y-1/2 rounded p-1 text-[#754C62] hover:text-[#57243F]"
+              className="absolute top-1/2 right-3 -translate-y-1/2 rounded p-1 text-[var(--jc-paragraph)] hover:text-[var(--jc-heading)]"
             >
               <X className="h-4 w-4" />
             </button>
           )}
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#754C62]">
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--jc-paragraph)]">
           <span>Popular searches:</span>
           {['Niacinamide', 'SPF 50', 'Lip', 'COSRX', 'Snail'].map((term) => (
             <button
               key={term}
               type="button"
               onClick={() => setSearchPageQuery(term)}
-              className="rounded-md border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 py-1 font-medium text-[#57243F] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)]"
+              className="rounded-md border border-[#E9DCE2] bg-[var(--jc-bg)] px-2.5 py-1 font-medium text-[var(--jc-heading)] hover:border-[var(--jc-accent)] hover:text-[var(--jc-accent)]"
             >
               {term}
             </button>
@@ -1895,9 +2050,9 @@ export function SearchResultsPage() {
               key={c.id}
               type="button"
               onClick={() => openCategoryBySlug(c.slug)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-white px-3 py-2 font-semibold text-[#57243F] hover:border-[var(--jc-accent)]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 py-2 font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)]"
             >
-              <span>Category: {c.name}</span>
+              <span>Category: {pickLocalized(c.name, c.nameBn, locale, banglaEnabled)}</span>
               <ArrowRight className="h-3 w-3 text-[var(--jc-accent)]" />
             </button>
           ))}
@@ -1906,32 +2061,32 @@ export function SearchResultsPage() {
               key={b.id}
               type="button"
               onClick={() => openBrandDetail(b.name)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-white px-3 py-2 font-semibold text-[#57243F] hover:border-[var(--jc-accent)]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 py-2 font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)]"
             >
-              <span>Brand: {b.name}</span>
+              <span>Brand: {pickLocalized(b.name, b.nameBn, locale, banglaEnabled)}</span>
               <ArrowRight className="h-3 w-3 text-[var(--jc-accent)]" />
             </button>
           ))}
         </div>
       )}
 
-      <p className="mt-6 text-xs text-[#754C62] tabular-nums">
+      <p className="mt-6 text-xs text-[var(--jc-paragraph)] tabular-nums">
         Found {matchedProducts.length} {matchedProducts.length === 1 ? 'product' : 'products'}
       </p>
 
       {matchedProducts.length === 0 ? (
-        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-14 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
+        <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-14 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
             No products matched “{searchPageQuery}”
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Try searching by ingredient (Niacinamide, Ceramide), brand (Anua, COSRX), or clear your
             query.
           </p>
           <button
             type="button"
             onClick={() => setSearchPageQuery('')}
-            className="mt-5 inline-flex min-h-[42px] items-center rounded-lg bg-[var(--jc-accent)] px-5 text-xs font-semibold text-white hover:bg-[var(--jc-accent-hover)]"
+            className="mt-5 inline-flex min-h-[42px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-5 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             View All Essentials
           </button>
@@ -1952,6 +2107,10 @@ export function WishlistPage() {
     settings,
     activeProducts,
     wishlist,
+    recentlyViewedProducts,
+    addToCart,
+    toggleWishlist,
+    setIsCartOpen,
     navigateToView,
     openCatalogView,
     t,
@@ -1962,20 +2121,32 @@ export function WishlistPage() {
     [activeProducts, wishlist]
   );
 
+  const handleMoveToCart = (productId: string) => {
+    const product = activeProducts.find((p) => p.id === productId);
+    if (!product) return;
+    const inStockVariant = product.variants.find((v) => v.stock > 0) ?? product.variants[0];
+    if (!inStockVariant || inStockVariant.stock <= 0) return;
+    const added = addToCart(product.id, inStockVariant.id, 1);
+    if (added) {
+      toggleWishlist(product.id);
+      setIsCartOpen(true);
+    }
+  };
+
   if (!settings.wishlistEnabled) {
     return (
       <section className="mx-auto max-w-4xl px-4 py-14 text-center sm:px-6">
         <Sparkles className="mx-auto h-7 w-7 text-[var(--jc-accent)]" />
-        <h1 className="font-editorial mt-3 text-3xl font-semibold text-[#57243F]">
+        <h1 className="font-editorial mt-3 text-3xl font-semibold text-[var(--jc-heading)]">
           Wishlist Is Currently Unavailable
         </h1>
-        <p className="mt-2 text-sm text-[#754C62]">
+        <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
           Browse all curated skincare and cosmetic favorites in our main shop.
         </p>
         <button
           type="button"
           onClick={openCatalogView}
-          className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[var(--jc-accent)] px-6 text-xs font-semibold text-white"
+          className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-6 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
         >
           Go to Shop All
         </button>
@@ -1995,37 +2166,68 @@ export function WishlistPage() {
       <div className="flex flex-col gap-3 border-b border-[#E9DCE2] pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-medium text-[var(--jc-accent)]">Personal Vanity Edit</p>
-          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[#57243F] sm:text-5xl">
+          <h1 className="font-editorial mt-1 text-4xl font-semibold text-[var(--jc-heading)] sm:text-5xl">
             Your Saved Wishlist
           </h1>
         </div>
-        <p className="text-sm text-[#754C62] tabular-nums">
+        <p className="text-sm text-[var(--jc-paragraph)] tabular-nums">
           {savedProducts.length} saved {savedProducts.length === 1 ? 'item' : 'items'}
         </p>
       </div>
 
       {savedProducts.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-14 text-center">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-14 text-center">
           <Heart className="mx-auto h-7 w-7 text-[var(--jc-accent)]" aria-hidden="true" />
-          <p className="font-editorial mt-3 text-2xl font-semibold text-[#57243F]">
+          <p className="font-editorial mt-3 text-2xl font-semibold text-[var(--jc-heading)]">
             Your beauty wishlist is waiting
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">
             Tap the heart icon on any serum, tint, or cream to keep favorites handy for later.
           </p>
           <button
             type="button"
             onClick={openCatalogView}
-            className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[var(--jc-accent)] px-6 text-xs font-semibold text-white hover:bg-[var(--jc-accent-hover)]"
+            className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-6 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             Discover Beauty Essentials
           </button>
         </div>
       ) : (
         <div className="mt-7 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 lg:gap-8">
-          {savedProducts.map((product) => (
-            <ProductCard key={product.id} product={product} />
-          ))}
+          {savedProducts.map((product) => {
+            const hasInStock = product.variants.some((v) => v.stock > 0);
+            return (
+              <div key={product.id} className="flex flex-col gap-2">
+                <ProductCard product={product} />
+                <button
+                  type="button"
+                  disabled={!hasInStock}
+                  onClick={() => handleMoveToCart(product.id)}
+                  className="min-h-[40px] w-full rounded-lg border border-[var(--jc-primary)] bg-[var(--jc-card-bg)] px-4 text-xs font-semibold text-[var(--jc-primary)] transition-colors hover:bg-[var(--jc-btn-bg)] hover:text-[var(--jc-btn-text)] disabled:cursor-not-allowed disabled:border-[#E9DCE2] disabled:bg-[#F2F0F1] disabled:text-[#8A6779]"
+                >
+                  {hasInStock ? 'Move to Cart' : 'Currently Out of Stock'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {recentlyViewedProducts.length > 0 && (
+        <div className="mt-14 border-t border-[#E9DCE2] pt-10">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-[var(--jc-accent)]">Pick Up Where You Left Off</p>
+              <h2 className="font-editorial mt-1 text-2xl font-semibold text-[var(--jc-heading)]">
+                Recently Viewed
+              </h2>
+            </div>
+          </div>
+          <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+            {recentlyViewedProducts.slice(0, 4).map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
         </div>
       )}
     </section>

@@ -1,15 +1,30 @@
 @import "tailwindcss";
 
 :root {
+  --jc-primary: #57243F;
+  --jc-secondary: #EDE9D0;
+  --jc-bg: #FFF9F5;
+  --jc-header-bg: #FFF9F5;
+  --jc-footer-bg: #FFF9F5;
+  --jc-btn-bg: #CC0079;
+  --jc-btn-hover: #A60062;
+  --jc-btn-text: #FFFFFF;
+  --jc-heading: #57243F;
+  --jc-paragraph: #754C62;
+  --jc-card-bg: #FFFFFF;
+  --jc-price: #57243F;
+  --jc-discount: #CC0079;
+  --jc-link: #CC0079;
+  --jc-link-hover: #A60062;
   --jc-accent: #CC0079;
   --jc-accent-hover: #A60062;
   --jc-accent-wash: #F8DDE9;
-  --jc-beige: #EDE9D0;
-  --jc-cream: #FFF9F5;
+  --jc-beige: var(--jc-secondary);
+  --jc-cream: var(--jc-bg);
   --jc-rose: #E9A3BD;
   --jc-lavender: #E9E0F2;
-  --jc-plum: #57243F;
-  --jc-plum-muted: #754C62;
+  --jc-plum: var(--jc-heading);
+  --jc-plum-muted: var(--jc-paragraph);
   --jc-soft-grey: #F2F0F1;
   --jc-font-display: "Playfair Display", "Hind Siliguri", "Noto Sans Bengali", Georgia, serif;
   --jc-font-body: "Poppins", "Hind Siliguri", "Noto Sans Bengali", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -20,12 +35,12 @@
   --font-sans: var(--jc-font-body);
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-canvas: #FFF9F5;
-  --color-surface: #FFFFFF;
-  --color-surface-soft: #EDE9D0;
+  --color-canvas: var(--jc-bg);
+  --color-surface: var(--jc-card-bg);
+  --color-surface-soft: var(--jc-secondary);
   --color-border-hairline: #E9DCE2;
-  --color-ink: #57243F;
-  --color-ink-muted: #754C62;
+  --color-ink: var(--jc-heading);
+  --color-ink-muted: var(--jc-paragraph);
   --color-rose-accent: var(--jc-accent);
   --color-rose-hover: var(--jc-accent-hover);
   --color-rose-wash: var(--jc-accent-wash);
@@ -35,8 +50,8 @@
   html {
     font-family: var(--jc-font-body);
     scroll-behavior: smooth;
-    color: #57243F;
-    background-color: #FFF9F5;
+    color: var(--jc-heading);
+    background-color: var(--jc-bg);
   }
 
   h1, h2, .font-editorial {

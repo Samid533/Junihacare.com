@@ -241,20 +241,57 @@ export function CheckoutModal() {
     idempotencyKeyRef.current = createCheckoutIdempotencyKey();
   };
 
-  const handleApplyPromo = async () => {
-    const res = validatePromo(promoInput);
-    if (res.valid && res.promo) {
-      setAppliedPromoCode(res.promo.code);
+  useEffect(() => {
+    if (!appliedPromoCode || !cartValidation) return;
+    if (cartValidation.appliedPromoCode === appliedPromoCode && cartValidation.promoDiscountBdt > 0) {
       setPromoFeedback({
         ok: true,
-        text: `${res.promo.code} applied (-${formatBdt(res.discountBdt)})`,
+        text:
+          cartValidation.promoMessage ||
+          `${appliedPromoCode} applied (-${formatBdt(cartValidation.promoDiscountBdt)})`,
       });
-      await revalidateCart(res.promo.code, deliveryZone);
-    } else {
-      setAppliedPromoCode('');
-      setPromoFeedback({ ok: false, text: res.message });
-      await revalidateCart(undefined, deliveryZone);
+    } else if (cartValidation.promoValid === false && cartValidation.promoMessage) {
+      setPromoFeedback({
+        ok: false,
+        text: cartValidation.promoMessage,
+      });
     }
+  }, [appliedPromoCode, cartValidation]);
+
+  const handleApplyPromo = async () => {
+    const cleaned = promoInput.trim().toUpperCase();
+    if (!cleaned) {
+      setAppliedPromoCode('');
+      setPromoFeedback(null);
+      await revalidateCart(undefined, deliveryZone);
+      return;
+    }
+
+    const clientCheck = validatePromo(cleaned);
+    if (!clientCheck.valid) {
+      setAppliedPromoCode('');
+      setPromoFeedback({ ok: false, text: clientCheck.message });
+      await revalidateCart(undefined, deliveryZone);
+      return;
+    }
+
+    const serverValidation = await revalidateCart(cleaned, deliveryZone);
+    if (serverValidation && serverValidation.promoValid === false) {
+      setAppliedPromoCode('');
+      setPromoFeedback({
+        ok: false,
+        text: serverValidation.promoMessage || clientCheck.message || 'Coupon is not eligible.',
+      });
+      return;
+    }
+
+    setAppliedPromoCode(cleaned);
+    const appliedAmount = serverValidation?.promoDiscountBdt ?? clientCheck.discountBdt;
+    setPromoFeedback({
+      ok: true,
+      text:
+        serverValidation?.promoMessage || `${cleaned} applied (-${formatBdt(appliedAmount)})`,
+    });
   };
 
   const startOnlinePaymentSession = async (

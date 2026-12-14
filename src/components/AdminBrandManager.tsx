@@ -162,7 +162,9 @@ export function AdminBrandManager() {
         active: true,
         archived: false,
         seoTitle: '',
+        seoTitleBn: '',
         seoDescription: '',
+        seoDescriptionBn: '',
       },
     });
   };
@@ -183,7 +185,9 @@ export function AdminBrandManager() {
         bannerUrl: brand.bannerUrl ?? '',
         bannerTone: brand.bannerTone ?? '#F8DDE9',
         seoTitle: brand.seoTitle ?? '',
+        seoTitleBn: brand.seoTitleBn ?? '',
         seoDescription: brand.seoDescription ?? '',
+        seoDescriptionBn: brand.seoDescriptionBn ?? '',
         archived: Boolean(brand.archived),
       },
     });
@@ -290,7 +294,9 @@ export function AdminBrandManager() {
         bannerTone: draft.bannerTone || '#F8DDE9',
         sortOrder: Math.max(0, Number(draft.sortOrder) || 0),
         seoTitle: draft.seoTitle?.trim() || undefined,
+        seoTitleBn: draft.seoTitleBn?.trim() || undefined,
         seoDescription: draft.seoDescription?.trim() || undefined,
+        seoDescriptionBn: draft.seoDescriptionBn?.trim() || undefined,
       });
 
       if (!result.ok) {
@@ -1040,11 +1046,13 @@ export function AdminBrandManager() {
 
               {/* SEO Metadata */}
               <div className="rounded-xl border border-[#E9DCE2] bg-white p-4">
-                <p className="text-xs font-semibold text-[#57243F]">SEO Title &amp; Description</p>
-                <div className="mt-3 space-y-2.5">
+                <p className="text-xs font-semibold text-[#57243F]">
+                  SEO Title &amp; Description (English &amp; বাংলা)
+                </p>
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
-                      SEO Title (Optional)
+                      SEO Title (English)
                     </label>
                     <input
                       type="text"
@@ -1062,7 +1070,25 @@ export function AdminBrandManager() {
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
-                      SEO Meta Description (Optional)
+                      SEO Title (বাংলা)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingModal.brand.seoTitleBn ?? ''}
+                      onChange={(e) =>
+                        setEditingModal((prev) =>
+                          prev
+                            ? { ...prev, brand: { ...prev.brand, seoTitleBn: e.target.value } }
+                            : prev
+                        )
+                      }
+                      placeholder="বাংলা এসইও শিরোনাম (optional)"
+                      className="font-bangla min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                      SEO Meta Description (English)
                     </label>
                     <textarea
                       rows={2}
@@ -1079,6 +1105,27 @@ export function AdminBrandManager() {
                       }
                       placeholder="Search engine snippet shown when customers discover this brand page..."
                       className="w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-2.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                      SEO Meta Description (বাংলা)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editingModal.brand.seoDescriptionBn ?? ''}
+                      onChange={(e) =>
+                        setEditingModal((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                brand: { ...prev.brand, seoDescriptionBn: e.target.value },
+                              }
+                            : prev
+                        )
+                      }
+                      placeholder="বাংলা এসইও বিবরণ (optional)"
+                      className="font-bangla w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-2.5 text-xs"
                     />
                   </div>
                 </div>

@@ -19,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import type { SkinConcernRecord, SkinTypeRecord } from '../types/store';
 import {
@@ -55,7 +55,11 @@ function TaxonomyIcon({ iconKey, className }: { iconKey?: string; className?: st
   return <Icon className={className} aria-hidden="true" />;
 }
 
-export function AdminSkinTaxonomyManager() {
+export function AdminSkinTaxonomyManager({
+  initialMode,
+}: {
+  initialMode?: 'skin-types' | 'skin-concerns';
+} = {}) {
   const {
     skinTypes,
     skinConcerns,
@@ -72,7 +76,13 @@ export function AdminSkinTaxonomyManager() {
     showToast,
   } = useStore();
 
-  const [mode, setMode] = useState<'skin-types' | 'skin-concerns'>('skin-types');
+  const [mode, setMode] = useState<'skin-types' | 'skin-concerns'>(initialMode ?? 'skin-types');
+
+  useEffect(() => {
+    if (initialMode) {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
 

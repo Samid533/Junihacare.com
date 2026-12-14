@@ -25,6 +25,7 @@ import {
   productMatchesSkinConcern,
   productMatchesSkinType,
 } from '../utils/skinTaxonomyHelpers';
+import { pickLocalized } from '../utils/websiteHelpers';
 import { ProductCard } from './ProductCard';
 
 const ITEMS_PER_PAGE = 6;
@@ -53,7 +54,9 @@ export function CatalogSection({
     wishlist,
     openSearchResults,
     navigateToTarget,
+    recentlyViewedProducts,
     locale,
+    banglaEnabled,
     t,
   } = useStore();
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
@@ -278,9 +281,14 @@ export function CatalogSection({
     filters.availability !== 'all';
 
   const headingTitle =
-    (locale === 'bn' && sectionConfig?.titleBn?.trim()
-      ? sectionConfig.titleBn
-      : sectionConfig?.title?.trim()) || t.catalog.title;
+    pickLocalized(sectionConfig?.title, sectionConfig?.titleBn, locale, banglaEnabled) ||
+    t.catalog.title;
+  const ctaText = pickLocalized(
+    sectionConfig?.ctaLabel,
+    sectionConfig?.ctaLabelBn,
+    locale,
+    banglaEnabled
+  );
 
   return (
     <section id="catalog-section" className="mx-auto max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
@@ -288,23 +296,23 @@ export function CatalogSection({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-xs font-medium text-[var(--jc-accent)]">{t.catalog.kicker}</p>
-            <h2 className="font-editorial mt-1 text-3xl font-semibold text-[#57243F] sm:text-4xl">
+            <h2 className="font-editorial mt-1 text-3xl font-semibold text-[var(--jc-heading)] sm:text-4xl">
               {headingTitle}
             </h2>
           </div>
           <div className="flex items-center gap-4">
-            <p className="text-sm text-[#754C62] tabular-nums">
+            <p className="text-sm text-[var(--jc-paragraph)] tabular-nums">
               {filteredProducts.length > 0
                 ? `${t.catalog.showing} ${pageRangeStart}–${pageRangeEnd} ${t.catalog.of} ${filteredProducts.length} ${t.catalog.authenticItems}`
                 : `${t.catalog.showing} 0 ${t.catalog.of} ${activeProducts.length} ${t.catalog.authenticItems}`}
             </p>
-            {sectionConfig?.ctaLabel && !enablePagination && (
+            {ctaText && !enablePagination && (
               <button
                 type="button"
-                onClick={() => navigateToTarget(sectionConfig.ctaTarget || 'shop')}
-                className="text-xs font-semibold text-[var(--jc-accent)] hover:underline whitespace-nowrap"
+                onClick={() => navigateToTarget(sectionConfig?.ctaTarget || 'shop')}
+                className="text-xs font-semibold text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline whitespace-nowrap"
               >
-                {sectionConfig.ctaLabel} &rarr;
+                {ctaText} &rarr;
               </button>
             )}
           </div>
@@ -312,11 +320,11 @@ export function CatalogSection({
       )}
 
       {/* Discovery Toolbar */}
-      <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-white p-4 shadow-xs sm:p-5">
+      <div className="mt-6 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-4 shadow-xs sm:p-5">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative flex-1">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#754C62]"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--jc-paragraph)]"
               aria-hidden="true"
             />
             <input
@@ -325,14 +333,14 @@ export function CatalogSection({
               onChange={(e) => setFilters((prev) => ({ ...prev, search: e.target.value }))}
               placeholder={t.catalog.searchPlaceholder}
               aria-label="Search beauty products"
-              className="min-h-[44px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] pr-9 pl-10 text-sm text-[#57243F] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-white focus:outline-none"
+              className="min-h-[44px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-9 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
             />
             {filters.search && (
               <button
                 type="button"
                 onClick={() => setFilters((prev) => ({ ...prev, search: '' }))}
                 aria-label="Clear search"
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[#754C62] hover:text-[#57243F]"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-[var(--jc-paragraph)] hover:text-[var(--jc-heading)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -345,8 +353,8 @@ export function CatalogSection({
               onClick={() => setShowAdvancedFilters((prev) => !prev)}
               className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 showAdvancedFilters || hasAdvancedActive
-                  ? 'border-[var(--jc-accent)] bg-[#F8DDE9] text-[#57243F]'
-                  : 'border-[#E9DCE2] bg-[#FFF9F5] text-[#57243F] hover:border-[#E9A3BD]'
+                  ? 'border-[var(--jc-accent)] bg-[#F8DDE9] text-[var(--jc-heading)]'
+                  : 'border-[#E9DCE2] bg-[var(--jc-bg)] text-[var(--jc-heading)] hover:border-[#E9A3BD]'
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -409,11 +417,11 @@ export function CatalogSection({
             onClick={() => setFilters((prev) => ({ ...prev, category: 'All' }))}
             className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               filters.category === 'All'
-                ? 'bg-[#57243F] text-white'
-                : 'bg-[#F2F0F1] text-[#57243F] hover:bg-[#F8DDE9]'
+                ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                : 'bg-[#F2F0F1] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
             }`}
           >
-            {locale === 'bn' ? 'সবগুলো' : 'All'}
+            {banglaEnabled && locale === 'bn' ? 'সবগুলো' : 'All'}
           </button>
 
           {flattenedCategories.map(({ category, depth }) => {
@@ -426,14 +434,14 @@ export function CatalogSection({
                 onClick={() => setFilters((prev) => ({ ...prev, category: category.id }))}
                 className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-[#57243F] text-white'
+                    ? 'bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
                     : depth > 0
-                    ? 'border border-[#E9DCE2] bg-white text-[#57243F] hover:bg-[#F8DDE9]'
-                    : 'bg-[#F2F0F1] text-[#57243F] hover:bg-[#F8DDE9]'
+                    ? 'border border-[#E9DCE2] bg-[var(--jc-card-bg)] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
+                    : 'bg-[#F2F0F1] text-[var(--jc-heading)] hover:bg-[#F8DDE9]'
                 }`}
               >
                 {depth > 0 ? '↳ ' : ''}
-                {locale === 'bn' && category.nameBn ? category.nameBn : category.name}
+                {pickLocalized(category.name, category.nameBn, locale, banglaEnabled)}
               </button>
             );
           })}
@@ -485,7 +493,9 @@ export function CatalogSection({
                   <option value="All">Any Skin Type</option>
                   {activeSkinTypes.map((st) => (
                     <option key={st.id} value={st.name}>
-                      {locale === 'bn' && st.nameBn ? `${st.name} (${st.nameBn})` : st.name}
+                      {banglaEnabled && locale === 'bn' && st.nameBn
+                        ? `${st.name} (${st.nameBn})`
+                        : st.name}
                     </option>
                   ))}
                 </select>
@@ -512,7 +522,9 @@ export function CatalogSection({
                   <option value="All">All Concerns</option>
                   {activeSkinConcerns.map((sc) => (
                     <option key={sc.id} value={sc.name}>
-                      {locale === 'bn' && sc.nameBn ? `${sc.name} (${sc.nameBn})` : sc.name}
+                      {banglaEnabled && locale === 'bn' && sc.nameBn
+                        ? `${sc.name} (${sc.nameBn})`
+                        : sc.name}
                     </option>
                   ))}
                 </select>
@@ -626,9 +638,12 @@ export function CatalogSection({
               {filters.category !== 'All' && (
                 <span>
                   {selectedCategoryRecord
-                    ? locale === 'bn' && selectedCategoryRecord.nameBn
-                      ? selectedCategoryRecord.nameBn
-                      : selectedCategoryRecord.name
+                    ? pickLocalized(
+                        selectedCategoryRecord.name,
+                        selectedCategoryRecord.nameBn,
+                        locale,
+                        banglaEnabled
+                      )
                     : filters.category}
                 </span>
               )}
@@ -649,7 +664,7 @@ export function CatalogSection({
                 resetFilters();
                 setSavedOnly(false);
               }}
-              className="inline-flex items-center gap-1 font-semibold text-[var(--jc-accent)] hover:underline"
+              className="inline-flex items-center gap-1 font-semibold text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
             >
               <RotateCcw className="h-3 w-3" />
               <span>{t.catalog.resetAll}</span>
@@ -660,18 +675,18 @@ export function CatalogSection({
 
       {/* Product Grid */}
       {visibleProducts.length === 0 ? (
-        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-white px-6 py-14 text-center">
-          <p className="font-editorial text-2xl font-semibold text-[#57243F]">
+        <div className="mt-8 rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-6 py-14 text-center">
+          <p className="font-editorial text-2xl font-semibold text-[var(--jc-heading)]">
             {t.catalog.noMatchesTitle}
           </p>
-          <p className="mt-2 text-sm text-[#754C62]">{t.catalog.noMatchesSub}</p>
+          <p className="mt-2 text-sm text-[var(--jc-paragraph)]">{t.catalog.noMatchesSub}</p>
           <button
             type="button"
             onClick={() => {
               resetFilters();
               setSavedOnly(false);
             }}
-            className="mt-5 inline-flex min-h-[42px] items-center rounded-lg bg-[var(--jc-accent)] px-5 py-2 text-xs font-semibold text-white hover:bg-[var(--jc-accent-hover)]"
+            className="mt-5 inline-flex min-h-[42px] items-center rounded-lg bg-[var(--jc-btn-bg)] px-5 py-2 text-xs font-semibold text-[var(--jc-btn-text)] hover:bg-[var(--jc-btn-hover)]"
           >
             {t.catalog.resetAll}
           </button>
@@ -704,7 +719,7 @@ export function CatalogSection({
                       .getElementById('catalog-section')
                       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] disabled:opacity-40"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] disabled:opacity-40"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Prev</span>
@@ -723,8 +738,8 @@ export function CatalogSection({
                     aria-current={pageNum === safePage ? 'page' : undefined}
                     className={`flex h-10 min-w-[40px] items-center justify-center rounded-lg border px-2 text-xs font-semibold tabular-nums transition-colors ${
                       pageNum === safePage
-                        ? 'border-[#57243F] bg-[#57243F] text-white'
-                        : 'border-[#E9DCE2] bg-white text-[#57243F] hover:border-[var(--jc-accent)]'
+                        ? 'border-[var(--jc-btn-bg)] bg-[var(--jc-btn-bg)] text-[var(--jc-btn-text)]'
+                        : 'border-[#E9DCE2] bg-[var(--jc-card-bg)] text-[var(--jc-heading)] hover:border-[var(--jc-accent)]'
                     }`}
                   >
                     {pageNum}
@@ -740,7 +755,7 @@ export function CatalogSection({
                       .getElementById('catalog-section')
                       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs font-semibold text-[#57243F] hover:border-[var(--jc-accent)] disabled:opacity-40"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] px-3 text-xs font-semibold text-[var(--jc-heading)] hover:border-[var(--jc-accent)] disabled:opacity-40"
                 >
                   <span>Next</span>
                   <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -749,6 +764,24 @@ export function CatalogSection({
             </nav>
           )}
         </>
+      )}
+
+      {enablePagination && recentlyViewedProducts.length > 0 && (
+        <div className="mt-12 border-t border-[#E9DCE2] pt-8">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-[var(--jc-accent)]">Browsing History</p>
+              <h3 className="font-editorial mt-0.5 text-2xl font-semibold text-[var(--jc-heading)]">
+                Recently Viewed
+              </h3>
+            </div>
+          </div>
+          <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            {recentlyViewedProducts.slice(0, 4).map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
+        </div>
       )}
     </section>
   );

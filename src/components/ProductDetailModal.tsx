@@ -1,4 +1,5 @@
 import {
+  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -27,14 +28,52 @@ import {
   productUsesVariants,
   resolveProductStatus,
 } from '../utils/productHelpers';
+import { pickLocalized } from '../utils/websiteHelpers';
 import { ProductVisual } from './ProductVisual';
+
+async function compressReviewPhoto(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) {
+        resolve(null);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 720;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.78);
+        resolve(compressed.length <= 420_000 ? compressed : null);
+      };
+      img.onerror = () => resolve(null);
+      img.src = src;
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
 
 export function ProductDetailModal() {
   const {
     settings,
     locale,
+    banglaEnabled,
     activeProducts,
     activeReviews,
+    recentlyViewedProducts,
     categories,
     brands,
     activeSkinTypes,
@@ -71,6 +110,8 @@ export function ProductDetailModal() {
   const [reviewSkinType, setReviewSkinType] = useState('');
   const [reviewComment, setReviewComment] = useState('');
   const [reviewOrderId, setReviewOrderId] = useState('');
+  const [reviewPhone, setReviewPhone] = useState(activeCustomer?.phone ?? '');
+  const [reviewImages, setReviewImages] = useState<string[]>([]);
   const [reviewError, setReviewError] = useState('');
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
 
@@ -82,6 +123,7 @@ export function ProductDetailModal() {
     setQuantity(1);
     setActiveTab('about');
     setShowReviewForm(false);
+    setReviewImages([]);
     setReviewError('');
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [selectedProduct?.id]);
@@ -154,8 +196,34 @@ export function ProductDetailModal() {
   const isWishlisted = wishlist.includes(selectedProduct.id);
   const productStatus = resolveProductStatus(selectedProduct);
   const isPublic = isProductPubliclyVisible(selectedProduct);
-  const displayName =
-    locale === 'bn' && selectedProduct.nameBn ? selectedProduct.nameBn : selectedProduct.name;
+  const displayName = pickLocalized(
+    selectedProduct.name,
+    selectedProduct.nameBn,
+    locale,
+    banglaEnabled
+  );
+  const displayShortSummary = pickLocalized(
+    selectedProduct.shortSummary,
+    selectedProduct.shortSummaryBn,
+    locale,
+    banglaEnabled
+  );
+  const displayDescription = pickLocalized(
+    selectedProduct.description,
+    selectedProduct.descriptionBn,
+    locale,
+    banglaEnabled
+  );
+  const displayHowToUse = pickLocalized(
+    selectedProduct.howToUse,
+    selectedProduct.howToUseBn,
+    locale,
+    banglaEnabled
+  );
+  const displayBenefits =
+    banglaEnabled && locale === 'bn' && selectedProduct.benefitsBn?.length
+      ? selectedProduct.benefitsBn
+      : selectedProduct.benefits;
 
   const linkedCategories = categories.filter(
     (c) =>
@@ -234,6 +302,8 @@ export function ProductDetailModal() {
         comment: reviewComment.trim(),
         skinType: reviewSkinType.trim() || undefined,
         orderId: reviewOrderId.trim() || undefined,
+        customerPhone: reviewPhone.trim() || activeCustomer?.phone || undefined,
+        images: reviewImages.length > 0 ? reviewImages : undefined,
       });
       if (!res.ok) {
         setReviewError(res.error);
@@ -242,10 +312,24 @@ export function ProductDetailModal() {
       setReviewTitle('');
       setReviewComment('');
       setReviewOrderId('');
+      setReviewImages([]);
       setShowReviewForm(false);
     } finally {
       setIsSubmittingReview(false);
     }
+  };
+
+  const handleReviewFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []).slice(0, Math.max(0, 3 - reviewImages.length));
+    if (files.length === 0) return;
+    const processed = await Promise.all(files.map((f) => compressReviewPhoto(f)));
+    const valid = processed.filter((url): url is string => Boolean(url));
+    if (valid.length === 0) {
+      setReviewError('Please choose JPEG, PNG, or WebP images under 400KB after compression.');
+    } else {
+      setReviewImages((prev) => [...prev, ...valid].slice(0, 3));
+    }
+    e.target.value = '';
   };
 
   return (
@@ -260,7 +344,7 @@ export function ProductDetailModal() {
         if (e.target === e.currentTarget) closeProductModal();
       }}
     >
-      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-[#E9DCE2] bg-[#FFF9F5] shadow-2xl sm:rounded-2xl">
+      <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-[#E9DCE2] bg-[var(--jc-bg)] shadow-2xl sm:rounded-2xl">
         {isPreviewModal && (
           <div className="flex items-center justify-between gap-3 border-b border-[#E9A3BD]/60 bg-[#F8DDE9] px-5 py-2.5 text-xs text-[#57243F]">
             <span className="inline-flex items-center gap-2 font-semibold">
@@ -301,7 +385,7 @@ export function ProductDetailModal() {
                 />
 
                 {effectivePrice?.isOnSale && (
-                  <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-[var(--jc-accent)] px-2.5 py-1 text-xs font-semibold text-white tabular-nums shadow-xs">
+                  <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-[var(--jc-discount)] px-2.5 py-1 text-xs font-semibold text-white tabular-nums shadow-xs">
                     -{effectivePrice.discountPercent}%
                   </span>
                 )}
@@ -416,9 +500,9 @@ export function ProductDetailModal() {
                           closeProductModal();
                           openCategoryBySlug(cat.slug);
                         }}
-                        className="hover:text-[var(--jc-accent)] hover:underline"
+                        className="hover:text-[var(--jc-link-hover)] hover:underline"
                       >
-                        {locale === 'bn' && cat.nameBn ? cat.nameBn : cat.name}
+                        {pickLocalized(cat.name, cat.nameBn, locale, banglaEnabled)}
                       </button>
                     </span>
                   ))
@@ -437,13 +521,15 @@ export function ProductDetailModal() {
 
               <h2
                 id="pdp-title"
-                className="font-editorial mt-2 text-2xl font-semibold leading-tight text-[#57243F] sm:text-3xl"
+                className="font-editorial mt-2 text-2xl font-semibold leading-tight text-[var(--jc-heading)] sm:text-3xl"
               >
                 {displayName}
               </h2>
 
-              {locale === 'en' && selectedProduct.nameBn && (
-                <p className="mt-1 text-xs font-medium text-[#754C62]">{selectedProduct.nameBn}</p>
+              {banglaEnabled && locale === 'en' && selectedProduct.nameBn && (
+                <p className="mt-1 text-xs font-medium text-[var(--jc-paragraph)]">
+                  {selectedProduct.nameBn}
+                </p>
               )}
 
               {productReviews.length > 0 && (
@@ -469,7 +555,7 @@ export function ProductDetailModal() {
               )}
 
               <div className="mt-3 flex flex-wrap items-baseline gap-3 tabular-nums">
-                <span className="text-2xl font-bold text-[#57243F]">
+                <span className="text-2xl font-bold text-[var(--jc-price)]">
                   {formatBdt(effectivePrice?.effectivePriceBdt ?? 0)}
                 </span>
                 {effectivePrice?.isOnSale && (
@@ -477,7 +563,7 @@ export function ProductDetailModal() {
                     <span className="text-sm text-[#8A6779] line-through">
                       {formatBdt(effectivePrice.regularPriceBdt)}
                     </span>
-                    <span className="text-xs font-semibold text-[var(--jc-accent)]">
+                    <span className="text-xs font-semibold text-[var(--jc-discount)]">
                       {effectivePrice.discountPercent}% OFF · Save{' '}
                       {formatBdt(effectivePrice.savingsBdt)}
                     </span>
@@ -519,8 +605,8 @@ export function ProductDetailModal() {
                 </p>
               )}
 
-              <p className="mt-3 text-sm leading-relaxed text-[#754C62]">
-                {selectedProduct.shortSummary}
+              <p className="mt-3 text-sm leading-relaxed text-[var(--jc-paragraph)]">
+                {displayShortSummary}
               </p>
 
               {/* Optional Variant Selector */}
@@ -619,9 +705,9 @@ export function ProductDetailModal() {
                               closeProductModal();
                               openSkinTypeBySlug(matched.slug);
                             }}
-                            className="font-medium text-[var(--jc-accent)] hover:underline"
+                            className="font-medium text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
                           >
-                            {locale === 'bn' && matched.nameBn ? matched.nameBn : matched.name}
+                            {pickLocalized(matched.name, matched.nameBn, locale, banglaEnabled)}
                           </button>
                         ) : (
                           <span>{label}</span>
@@ -631,7 +717,7 @@ export function ProductDetailModal() {
                   })}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <strong className="text-[#57243F]">Targeted Concerns:</strong>
+                  <strong className="text-[var(--jc-heading)]">Targeted Concerns:</strong>
                   {selectedProduct.concerns.map((label, idx) => {
                     const matched =
                       activeSkinConcerns.find(
@@ -652,9 +738,9 @@ export function ProductDetailModal() {
                               closeProductModal();
                               openSkinConcernBySlug(matched.slug);
                             }}
-                            className="font-medium text-[var(--jc-accent)] hover:underline"
+                            className="font-medium text-[var(--jc-link)] hover:text-[var(--jc-link-hover)] hover:underline"
                           >
-                            {locale === 'bn' && matched.nameBn ? matched.nameBn : matched.name}
+                            {pickLocalized(matched.name, matched.nameBn, locale, banglaEnabled)}
                           </button>
                         ) : (
                           <span>{label}</span>
@@ -680,8 +766,8 @@ export function ProductDetailModal() {
                       onClick={() => setActiveTab(tab.id)}
                       className={`relative pb-2.5 text-xs font-semibold transition-colors ${
                         activeTab === tab.id
-                          ? 'text-[#57243F]'
-                          : 'text-[#754C62] hover:text-[#57243F]'
+                          ? 'text-[var(--jc-heading)]'
+                          : 'text-[var(--jc-paragraph)] hover:text-[var(--jc-heading)]'
                       }`}
                     >
                       {tab.label}
@@ -692,15 +778,15 @@ export function ProductDetailModal() {
                   ))}
                 </div>
 
-                <div className="mt-3 space-y-3 text-xs leading-relaxed text-[#57243F]">
+                <div className="mt-3 space-y-3 text-xs leading-relaxed text-[var(--jc-paragraph)]">
                   {activeTab === 'about' && (
                     <>
-                      <p>{selectedProduct.description}</p>
-                      {selectedProduct.benefits && selectedProduct.benefits.length > 0 && (
+                      <p>{displayDescription}</p>
+                      {displayBenefits && displayBenefits.length > 0 && (
                         <div>
-                          <p className="mb-1.5 font-semibold text-[#57243F]">Key Benefits</p>
+                          <p className="mb-1.5 font-semibold text-[var(--jc-heading)]">Key Benefits</p>
                           <ul className="space-y-1">
-                            {selectedProduct.benefits.map((benefit) => (
+                            {displayBenefits.map((benefit) => (
                               <li key={benefit} className="flex items-start gap-1.5">
                                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--jc-accent)]" />
                                 <span>{benefit}</span>
@@ -723,7 +809,7 @@ export function ProductDetailModal() {
                   )}
                   {activeTab === 'usage' && (
                     <div className="space-y-2.5">
-                      <p>{selectedProduct.howToUse}</p>
+                      <p>{displayHowToUse}</p>
                       {(selectedProduct.shelfLife ||
                         selectedProduct.expiryInfo ||
                         selectedProduct.storageInstructions) && (
@@ -908,6 +994,67 @@ export function ProductDetailModal() {
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        Order Mobile (Optional, helps verify purchase)
+                      </label>
+                      <input
+                        type="tel"
+                        value={reviewPhone}
+                        onChange={(e) => setReviewPhone(e.target.value)}
+                        placeholder="017XXXXXXXX"
+                        className="min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-white px-3 text-xs text-[#57243F] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        Add Photos (Optional, up to 3)
+                      </label>
+                      <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[#E9A3BD] bg-white px-3 text-xs font-medium text-[#57243F] hover:border-[var(--jc-accent)]">
+                        <Camera className="h-3.5 w-3.5 text-[var(--jc-accent)]" />
+                        <span>
+                          {reviewImages.length >= 3 ? 'Max 3 photos added' : 'Upload Review Photo'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          multiple
+                          disabled={reviewImages.length >= 3}
+                          onChange={handleReviewFilesSelected}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {reviewImages.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {reviewImages.map((src, idx) => (
+                        <div
+                          key={idx}
+                          className="relative h-16 w-16 overflow-hidden rounded-lg border border-[#E9DCE2] bg-white"
+                        >
+                          <img
+                            src={src}
+                            alt={`Review attachment ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReviewImages((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="Remove review photo"
+                            className="absolute top-0.5 right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#57243F]/85 text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
                       Your Review *
@@ -962,6 +1109,23 @@ export function ProductDetailModal() {
                         <p className="mt-2 font-semibold text-[#57243F]">{rev.title}</p>
                       )}
                       <p className="mt-1 leading-relaxed text-[#754C62]">{rev.comment}</p>
+                      {rev.images && rev.images.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          {rev.images.map((imgUrl, i) => (
+                            <div
+                              key={i}
+                              className="h-14 w-14 overflow-hidden rounded-lg border border-[#E9DCE2] bg-white"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`Customer photo by ${rev.authorName}`}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <p className="mt-2.5 text-[11px] text-[#8A6779]">
                         <strong className="text-[#57243F]">{rev.authorName}</strong>
                         {rev.location ? ` · ${rev.location}` : ''}
@@ -984,25 +1148,25 @@ export function ProductDetailModal() {
               <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
                 {relatedProducts.map((rel) => {
                   const relPrice = getStartingPriceInfo(rel);
-                  const relName = locale === 'bn' && rel.nameBn ? rel.nameBn : rel.name;
+                  const relName = pickLocalized(rel.name, rel.nameBn, locale, banglaEnabled);
                   return (
                     <button
                       key={rel.id}
                       type="button"
                       onClick={() => openProductModal(rel.id)}
-                      className="group flex items-center gap-3 rounded-xl border border-[#E9DCE2] bg-white p-3 text-left transition-colors hover:border-[var(--jc-accent)]"
+                      className="group flex items-center gap-3 rounded-xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-3 text-left transition-colors hover:border-[var(--jc-accent)]"
                     >
-                      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[#EDE9D0]/45">
+                      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[var(--jc-secondary)]/45">
                         <ProductVisual product={rel} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-[#754C62]">
+                        <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--jc-paragraph)]">
                           {rel.brand}
                         </p>
-                        <p className="line-clamp-2 text-xs font-semibold text-[#57243F] group-hover:text-[var(--jc-accent)]">
+                        <p className="line-clamp-2 text-xs font-semibold text-[var(--jc-heading)] group-hover:text-[var(--jc-accent)]">
                           {relName}
                         </p>
-                        <div className="mt-1 flex items-baseline gap-1.5 text-xs font-bold text-[#57243F] tabular-nums">
+                        <div className="mt-1 flex items-baseline gap-1.5 text-xs font-bold text-[var(--jc-price)] tabular-nums">
                           <span>{formatBdt(relPrice.effectivePriceBdt)}</span>
                           {relPrice.isOnSale && (
                             <span className="text-[11px] font-normal text-[#8A6779] line-through">
@@ -1017,30 +1181,74 @@ export function ProductDetailModal() {
               </div>
             </div>
           )}
+
+          {/* Recently Viewed */}
+          {(() => {
+            const recentPeers = recentlyViewedProducts
+              .filter((p) => p.id !== selectedProduct.id)
+              .slice(0, 4);
+            if (recentPeers.length === 0) return null;
+            return (
+              <div className="border-t border-[#E9DCE2] bg-[var(--jc-bg)] p-5 sm:p-8">
+                <h3 className="font-editorial text-lg font-semibold text-[var(--jc-heading)]">
+                  Recently Viewed
+                </h3>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {recentPeers.map((rv) => {
+                    const rvPrice = getStartingPriceInfo(rv);
+                    const rvName = pickLocalized(rv.name, rv.nameBn, locale, banglaEnabled);
+                    return (
+                      <button
+                        key={rv.id}
+                        type="button"
+                        onClick={() => openProductModal(rv.id)}
+                        className="group flex items-center gap-2.5 rounded-xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] p-2.5 text-left transition-colors hover:border-[var(--jc-accent)]"
+                      >
+                        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[var(--jc-secondary)]/45">
+                          <ProductVisual product={rv} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[10px] font-semibold uppercase text-[var(--jc-paragraph)]">
+                            {rv.brand}
+                          </p>
+                          <p className="truncate text-xs font-semibold text-[var(--jc-heading)] group-hover:text-[var(--jc-accent)]">
+                            {rvName}
+                          </p>
+                          <p className="text-[11px] font-bold text-[var(--jc-price)] tabular-nums">
+                            {formatBdt(rvPrice.effectivePriceBdt)}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Sticky Add to Cart & Buy Now Bar */}
-        <div className="sticky bottom-0 z-20 shrink-0 border-t border-[#E9DCE2] bg-[#FFF9F5]/95 px-4 py-3 backdrop-blur-md sm:px-6">
+        <div className="sticky bottom-0 z-20 shrink-0 border-t border-[#E9DCE2] bg-[var(--jc-bg)]/95 px-4 py-3 backdrop-blur-md sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1 sm:flex-initial">
-              <p className="truncate text-xs font-semibold text-[#57243F]">{displayName}</p>
-              <p className="truncate text-[11px] text-[#754C62] tabular-nums">
+              <p className="truncate text-xs font-semibold text-[var(--jc-heading)]">{displayName}</p>
+              <p className="truncate text-[11px] text-[var(--jc-paragraph)] tabular-nums">
                 {variant?.label} · {formatBdt(effectivePrice?.effectivePriceBdt ?? 0)}
               </p>
             </div>
 
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-              <div className="inline-flex min-h-[44px] items-center rounded-lg border border-[#E9DCE2] bg-white">
+              <div className="inline-flex min-h-[44px] items-center rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)]">
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                   disabled={quantity <= 1 || isOutOfStock}
                   aria-label="Decrease quantity"
-                  className="flex h-11 w-9 items-center justify-center text-[#57243F] disabled:opacity-40"
+                  className="flex h-11 w-9 items-center justify-center text-[var(--jc-heading)] disabled:opacity-40"
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
-                <span className="w-7 text-center text-sm font-semibold text-[#57243F] tabular-nums">
+                <span className="w-7 text-center text-sm font-semibold text-[var(--jc-heading)] tabular-nums">
                   {quantity}
                 </span>
                 <button
@@ -1048,7 +1256,7 @@ export function ProductDetailModal() {
                   onClick={() => setQuantity((q) => Math.min(variant?.stock ?? 1, q + 1))}
                   disabled={isOutOfStock || quantity >= (variant?.stock ?? 1)}
                   aria-label="Increase quantity"
-                  className="flex h-11 w-9 items-center justify-center text-[#57243F] disabled:opacity-40"
+                  className="flex h-11 w-9 items-center justify-center text-[var(--jc-heading)] disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
                 </button>
@@ -1058,7 +1266,7 @@ export function ProductDetailModal() {
                 type="button"
                 disabled={isOutOfStock || (isPreviewModal && !isPublic)}
                 onClick={handleAdd}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-[#57243F] bg-white px-4 py-2.5 text-xs font-semibold text-[#57243F] transition-colors hover:bg-[#57243F] hover:text-white disabled:cursor-not-allowed disabled:border-[#E9DCE2] disabled:bg-[#F2F0F1] disabled:text-[#754C62] sm:flex-initial sm:min-w-[160px] whitespace-nowrap"
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg border border-[var(--jc-primary)] bg-[var(--jc-card-bg)] px-4 py-2.5 text-xs font-semibold text-[var(--jc-primary)] transition-colors hover:bg-[var(--jc-primary)] hover:text-white disabled:cursor-not-allowed disabled:border-[#E9DCE2] disabled:bg-[#F2F0F1] disabled:text-[#754C62] sm:flex-initial sm:min-w-[160px] whitespace-nowrap"
               >
                 {isPreviewModal && !isPublic
                   ? 'Preview Only'
@@ -1071,7 +1279,7 @@ export function ProductDetailModal() {
                 type="button"
                 disabled={isOutOfStock || (isPreviewModal && !isPublic)}
                 onClick={handleBuyNow}
-                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[var(--jc-accent)] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--jc-accent-hover)] disabled:cursor-not-allowed disabled:bg-[#F2F0F1] disabled:text-[#754C62] sm:flex-initial sm:min-w-[130px] whitespace-nowrap"
+                className="flex min-h-[44px] flex-1 items-center justify-center rounded-lg bg-[var(--jc-btn-bg)] px-5 py-2.5 text-xs font-semibold text-[var(--jc-btn-text)] transition-colors hover:bg-[var(--jc-btn-hover)] disabled:cursor-not-allowed disabled:bg-[#F2F0F1] disabled:text-[#754C62] sm:flex-initial sm:min-w-[130px] whitespace-nowrap"
               >
                 {isOutOfStock ? 'Unavailable' : 'Buy Now'}
               </button>

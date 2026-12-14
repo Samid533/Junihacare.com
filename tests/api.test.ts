@@ -2504,6 +2504,574 @@ describe('Juniha Care /api/v1 Modular Monolith REST API', () => {
       else process.env.PAYMENT_SANDBOX_SIGNING_SECRET = prevSandboxSecret;
     }
   });
+
+  it('enforces customer password authentication, password reset flow, suspension blocking, review photo/anti-spam rules, RBAC permissions, and audit logs', async () => {
+    const srv = await startTestServer();
+    cleanups.push(srv.close);
+
+    // 1. Customer registers with password
+    const regRes = await fetch(`${srv.baseUrl}/api/v1/customers/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Tasnia Farin',
+        phone: '01777889900',
+        email: 'tasnia@example.com',
+        password: 'MySecretPassword#1',
+        savedZone: 'Inside Dhaka',
+        savedArea: 'Banani',
+        savedAddress: 'Road 12, House 8, Banani',
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const regJson = (await regRes.json()) as {
+      token: string;
+      customer: { id: string; phone: string; accountStatus?: string };
+    };
+    expect(regJson.token.length).toBeGreaterThan(20);
+
+    // Wrong password -> 401
+    const badLogin = await fetch(`${srv.baseUrl}/api/v1/customers/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '01777889900', password: 'wrongpassword' }),
+    });
+    expect(badLogin.status).toBe(401);
+
+    // 2. Two-step password reset flow
+    const resetReq = await fetch(`${srv.baseUrl}/api/v1/customers/password-reset/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '01777889900' }),
+    });
+    expect(resetReq.status).toBe(200);
+    const resetReqJson = (await resetReq.json()) as { resetCodePreview?: string };
+    expect(resetReqJson.resetCodePreview).toBeTruthy();
+
+    const resetConfirm = await fetch(`${srv.baseUrl}/api/v1/customers/password-reset/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '01777889900',
+        code: resetReqJson.resetCodePreview,
+        newPassword: 'UpdatedPassword#2026',
+      }),
+    });
+    expect(resetConfirm.status).toBe(200);
+
+    const newLoginRes = await fetch(`${srv.baseUrl}/api/v1/customers/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '01777889900', password: 'UpdatedPassword#2026' }),
+    });
+    expect(newLoginRes.status).toBe(200);
+    const newLoginJson = (await newLoginRes.json()) as { token: string };
+
+    // Profile PATCH requires matching token -> mismatched phone/no auth fails
+    const patchOk = await fetch(
+      `${srv.baseUrl}/api/v1/customers/${encodeURIComponent(regJson.customer.id)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${newLoginJson.token}`,
+        },
+        body: JSON.stringify({
+          fullName: 'Tasnia Farin Rahman',
+          email: 'tasnia.updated@example.com',
+        }),
+      }
+    );
+    expect(patchOk.status).toBe(200);
+
+    // 3. Review submission: reject spam links (400), accept valid photo review (201), reject duplicate (409)
+    const spamReview = await fetch(
+      `${srv.baseUrl}/api/v1/products/prod-cosrx-snail-essence/reviews`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorName: 'Spammer',
+          rating: 5,
+          comment: 'Visit https://spam.example.com for cheap replicas!',
+        }),
+      }
+    );
+    expect(spamReview.status).toBe(400);
+
+    const photoReview = await fetch(
+      `${srv.baseUrl}/api/v1/products/prod-cosrx-snail-essence/reviews`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${newLoginJson.token}`,
+        },
+        body: JSON.stringify({
+          authorName: 'Tasnia Farin Rahman',
+          location: 'Dhaka',
+          rating: 5,
+          title: 'Glass skin hydration',
+          comment: 'Super soothing essence with zero stickiness under sunscreen.',
+          skinType: 'Sensitive Skin',
+          customerPhone: '01777889900',
+          images: [
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+          ],
+        }),
+      }
+    );
+    expect(photoReview.status).toBe(201);
+
+    const dupReview = await fetch(
+      `${srv.baseUrl}/api/v1/products/prod-cosrx-snail-essence/reviews`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${newLoginJson.token}`,
+        },
+        body: JSON.stringify({
+          authorName: 'Tasnia Farin Rahman',
+          rating: 5,
+          comment: 'Trying to submit a duplicate review for the same product.',
+          customerPhone: '01777889900',
+        }),
+      }
+    );
+    expect(dupReview.status).toBe(409);
+
+    // 4. Admin bootstrap (Super Admin) -> suspend customer -> verify 403 on sign-in
+    const bootRes = await fetch(`${srv.baseUrl}/api/v1/admin/bootstrap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'SuperOwner#2026' }),
+    });
+    expect(bootRes.status).toBe(201);
+    const { token: superToken, user: superUser } = (await bootRes.json()) as {
+      token: string;
+      user: { id: string; role: string };
+    };
+    const superHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${superToken}`,
+    };
+
+    const suspendRes = await fetch(
+      `${srv.baseUrl}/api/v1/admin/customers/${encodeURIComponent(regJson.customer.id)}/status`,
+      {
+        method: 'PATCH',
+        headers: superHeaders,
+        body: JSON.stringify({ accountStatus: 'suspended' }),
+      }
+    );
+    expect(suspendRes.status).toBe(200);
+
+    const suspendedSignIn = await fetch(`${srv.baseUrl}/api/v1/customers/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '01777889900', password: 'UpdatedPassword#2026' }),
+    });
+    expect(suspendedSignIn.status).toBe(403);
+
+    // 5. RBAC: Super Admin creates an Order Manager staff account & cannot delete the last Super Admin
+    const delLastSuper = await fetch(
+      `${srv.baseUrl}/api/v1/admin/users/${encodeURIComponent(superUser.id)}`,
+      { method: 'DELETE', headers: superHeaders }
+    );
+    expect(delLastSuper.status).toBeGreaterThanOrEqual(400);
+
+    const createOrderMgrRes = await fetch(`${srv.baseUrl}/api/v1/admin/users`, {
+      method: 'PUT',
+      headers: superHeaders,
+      body: JSON.stringify({
+        name: 'Tariq Order Ops',
+        email: 'orders.staff@junihacare.com',
+        role: 'Order Manager',
+        active: true,
+        password: 'StaffPass#2026',
+      }),
+    });
+    expect(createOrderMgrRes.status).toBe(200);
+
+    // Order Manager signs in with email & password
+    const staffLoginRes = await fetch(`${srv.baseUrl}/api/v1/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'orders.staff@junihacare.com',
+        password: 'StaffPass#2026',
+      }),
+    });
+    expect(staffLoginRes.status).toBe(200);
+    const { token: orderMgrToken } = (await staffLoginRes.json()) as { token: string };
+    const orderMgrHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${orderMgrToken}`,
+    };
+
+    // Order Manager CAN manage orders (200), CANNOT manage RBAC users (403) or delete products (403)
+    const orderUpdateAllowed = await fetch(`${srv.baseUrl}/api/v1/admin/orders/JC-1041/status`, {
+      method: 'PATCH',
+      headers: orderMgrHeaders,
+      body: JSON.stringify({ status: 'Processing' }),
+    });
+    expect(orderUpdateAllowed.status).toBe(200);
+
+    const forbiddenRbac = await fetch(`${srv.baseUrl}/api/v1/admin/users`, {
+      headers: orderMgrHeaders,
+    });
+    expect(forbiddenRbac.status).toBe(403);
+
+    const forbiddenProductDel = await fetch(
+      `${srv.baseUrl}/api/v1/admin/products/prod-cosrx-snail-essence`,
+      { method: 'DELETE', headers: orderMgrHeaders }
+    );
+    expect(forbiddenProductDel.status).toBe(403);
+
+    // Reports endpoint zeroes profit breakdown for Order Manager, includes profit for Super Admin
+    const mgrReports = (await (
+      await fetch(`${srv.baseUrl}/api/v1/admin/reports`, { headers: orderMgrHeaders })
+    ).json()) as {
+      profit: {
+        grossRevenueBdt: number;
+        estimatedCogsBdt: number;
+        grossProfitBdt: number;
+        productMargins: unknown[];
+      };
+    };
+    expect(mgrReports.profit.grossRevenueBdt).toBe(0);
+    expect(mgrReports.profit.estimatedCogsBdt).toBe(0);
+    expect(mgrReports.profit.grossProfitBdt).toBe(0);
+    expect(mgrReports.profit.productMargins).toEqual([]);
+
+    const superReports = (await (
+      await fetch(`${srv.baseUrl}/api/v1/admin/reports`, { headers: superHeaders })
+    ).json()) as {
+      profit: {
+        grossRevenueBdt: number;
+        productMargins: unknown[];
+      };
+    };
+    expect(superReports.profit.grossRevenueBdt).toBeGreaterThan(0);
+    expect(superReports.profit.productMargins.length).toBeGreaterThan(0);
+
+    // 6. Audit logs record staff actions without exposing secrets/passwords
+    const auditRes = await fetch(`${srv.baseUrl}/api/v1/admin/audit-logs?page=1&pageSize=20`, {
+      headers: superHeaders,
+    });
+    expect(auditRes.status).toBe(200);
+    const auditJson = (await auditRes.json()) as {
+      items: Array<{ action: string; summary: string }>;
+      total: number;
+    };
+    expect(auditJson.total).toBeGreaterThan(0);
+    const serializedAudit = JSON.stringify(auditJson);
+    expect(serializedAudit).not.toContain('StaffPass#2026');
+    expect(serializedAudit).not.toContain('SuperOwner#2026');
+  });
+
+  it('persists and validates Theme Settings, Branding, Languages, Scheduled Banners, Navigation Tree, and all 7 CMS Static Pages', async () => {
+    const srv = await startTestServer();
+    cleanups.push(srv.close);
+
+    // Bootstrap Super Admin
+    const bootRes = await fetch(`${srv.baseUrl}/api/v1/admin/bootstrap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'WebsiteOwner#2026' }),
+    });
+    expect(bootRes.status).toBe(201);
+    const { token: adminToken } = (await bootRes.json()) as { token: string };
+    const adminHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    };
+
+    const initialCat = (await (
+      await fetch(`${srv.baseUrl}/api/v1/catalog`)
+    ).json()) as {
+      settings: Record<string, unknown> & {
+        navigationItems: Array<{
+          id: string;
+          parentId?: string | null;
+          target: string;
+          label: string;
+          labelBn: string;
+          enabled: boolean;
+          pinnedInTopBar: boolean;
+          sortOrder: number;
+          customUrl?: string;
+        }>;
+        homepageSections: Array<Record<string, unknown>>;
+        staticPages?: Record<string, Record<string, unknown>>;
+        themeSettings?: {
+          draft: Record<string, string>;
+          published: Record<string, string>;
+        };
+      };
+    };
+
+    const baseSettings = initialCat.settings;
+
+    // 1. Reject invalid HEX theme colour -> 400
+    const badHexRes = await fetch(`${srv.baseUrl}/api/v1/admin/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        ...baseSettings,
+        themeSettings: {
+          draft: { ...baseSettings.themeSettings?.draft, primaryColor: 'not-a-hex' },
+          published: baseSettings.themeSettings?.published,
+        },
+      }),
+    });
+    expect(badHexRes.status).toBe(400);
+
+    // 2. Reject circular parent-child navigation menu -> 400
+    const cycleNavRes = await fetch(`${srv.baseUrl}/api/v1/admin/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        ...baseSettings,
+        navigationItems: [
+          {
+            id: 'nav-a',
+            parentId: 'nav-b',
+            target: 'shop',
+            label: 'Menu A',
+            labelBn: 'মেনু এ',
+            enabled: true,
+            pinnedInTopBar: true,
+            sortOrder: 1,
+          },
+          {
+            id: 'nav-b',
+            parentId: 'nav-a',
+            target: 'brands',
+            label: 'Menu B',
+            labelBn: 'মেনু বি',
+            enabled: true,
+            pinnedInTopBar: false,
+            sortOrder: 2,
+          },
+        ],
+      }),
+    });
+    expect(cycleNavRes.status).toBe(400);
+
+    // 3. Reject unsafe banner CTA URL -> 400
+    const badBannerRes = await fetch(`${srv.baseUrl}/api/v1/admin/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        ...baseSettings,
+        banners: [
+          {
+            id: 'ban-bad',
+            title: 'Unsafe Banner',
+            desktopImageUrl: 'https://example.com/banner.jpg',
+            ctaUrl: 'javascript:alert(1)',
+            position: 'shop-top',
+            active: true,
+            sortOrder: 1,
+          },
+        ],
+      }),
+    });
+    expect(badBannerRes.status).toBe(400);
+
+    // 4. Valid update across Theme (draft + published), Branding, Language disable, Scheduled Banners,
+    //    Hierarchical Navigation Tree, and all 7 CMS Static Pages (with XSS sanitization)
+    const validUpdateRes = await fetch(`${srv.baseUrl}/api/v1/admin/settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        ...baseSettings,
+        storeName: 'JUNIHA CARE STUDIO',
+        tagline: 'Verified Asian Skincare',
+        taglineBn: 'যাচাইকৃত এশিয়ান স্কিনকেয়ার',
+        logoUrl: 'https://example.com/logo-main.png',
+        footerLogoUrl: 'https://example.com/logo-footer.png',
+        faviconUrl: 'https://example.com/favicon.png',
+        socialLinks: {
+          ...(baseSettings.socialLinks as Record<string, string>),
+          youtube: 'https://youtube.com/@junihacare',
+        },
+        languageSettings: {
+          banglaEnabled: false,
+          defaultLocale: 'en',
+        },
+        themeSettings: {
+          draft: {
+            ...(baseSettings.themeSettings?.draft ?? {}),
+            primaryColor: '#3b1d4a',
+            buttonColor: '#b5126f',
+            linkHoverColor: '#7a0c4b',
+          },
+          published: {
+            ...(baseSettings.themeSettings?.published ?? {}),
+            primaryColor: '#4a153b',
+            backgroundColor: '#fffaf7',
+            buttonColor: '#b5126f',
+            linkHoverColor: '#7a0c4b',
+          },
+        },
+        banners: [
+          {
+            id: 'ban-shop-top',
+            title: 'Hydration Week',
+            titleBn: 'হাইড্রেশন সপ্তাহ',
+            subtitle: 'Shop authentic hyaluronic essences',
+            desktopImageUrl: 'https://example.com/shop-top-desktop.jpg',
+            mobileImageUrl: 'https://example.com/shop-top-mobile.jpg',
+            ctaText: 'Shop Serums',
+            ctaUrl: '/categories/serums',
+            position: 'shop-top',
+            startsAt: '2020-01-01T00:00:00.000Z',
+            expiresAt: '2035-01-01T00:00:00.000Z',
+            active: true,
+            sortOrder: 1,
+          },
+        ],
+        navigationItems: [
+          {
+            id: 'nav-parent',
+            parentId: null,
+            target: 'shop',
+            label: 'Shop Skincare',
+            labelBn: 'স্কিনকেয়ার শপ',
+            enabled: true,
+            pinnedInTopBar: true,
+            sortOrder: 1,
+          },
+          {
+            id: 'nav-child',
+            parentId: 'nav-parent',
+            target: 'brands',
+            label: 'Brands',
+            labelBn: 'ব্র্যান্ডস',
+            enabled: true,
+            pinnedInTopBar: false,
+            sortOrder: 2,
+          },
+        ],
+        staticPages: {
+          about: {
+            title: 'About Juniha Care',
+            titleBn: 'জুনিহা কেয়ার সম্পর্কে',
+            subtitle: 'Our promise',
+            body: '<h2>Authenticity</h2><script>alert(1)</script><p onclick="evil()">Direct sourcing <a href="https://junihacare.com">learn more</a></p>',
+            bodyBn: '<p>১০০% অরিজিনাল</p>',
+            seoTitle: 'About Us | JUNIHA CARE',
+            seoTitleBn: 'আমাদের সম্পর্কে | জুনিহা কেয়ার',
+            seoDescription: 'Learn about our sourcing standards.',
+            seoDescriptionBn: 'আমাদের সোর্সিং সম্পর্কে জানুন।',
+          },
+          contact: {
+            title: 'Contact Our Team',
+            titleBn: 'যোগাযোগ করুন',
+            subtitle: 'Dhaka flagship & WhatsApp support',
+            body: '<p>Reach us 10 AM to 8 PM <a href="javascript:alert(1)">bad</a></p>',
+            seoTitle: 'Contact | JUNIHA CARE',
+            seoDescription: 'Customer support channels in Dhaka.',
+          },
+          faq: {
+            title: 'Frequently Asked Questions',
+            body: '<h2>Delivery</h2><p>Inside Dhaka in 24-48h.</p>',
+          },
+          shipping: {
+            title: 'Shipping Policy',
+            body: '<p>Nationwide courier service.</p>',
+          },
+          returns: {
+            title: 'Return & Refund Policy',
+            body: '<p>Sealed items within 7 days.</p>',
+          },
+          privacy: {
+            title: 'Privacy Policy',
+            body: '<p>Your personal data stays protected.</p>',
+          },
+          terms: {
+            title: 'Terms & Conditions',
+            body: '<p>Standard BDT retail terms.</p>',
+          },
+        },
+      }),
+    });
+    expect(validUpdateRes.status).toBe(200);
+    const updatedSettingsJson = (await validUpdateRes.json()) as {
+      settings: {
+        storeName: string;
+        languageSettings: { banglaEnabled: boolean; defaultLocale: string };
+        themeSettings: {
+          draft: { primaryColor: string };
+          published: { primaryColor: string };
+        };
+        banners: Array<{ id: string; position: string }>;
+        navigationItems: Array<{ id: string; parentId?: string | null }>;
+        staticPages: Record<string, { title: string; body: string; seoTitle?: string }>;
+      };
+    };
+
+    expect(updatedSettingsJson.settings.storeName).toBe('JUNIHA CARE STUDIO');
+    expect(updatedSettingsJson.settings.languageSettings.banglaEnabled).toBe(false);
+    expect(updatedSettingsJson.settings.themeSettings.draft.primaryColor).toBe('#3B1D4A');
+    expect(updatedSettingsJson.settings.themeSettings.published.primaryColor).toBe('#4A153B');
+    expect(updatedSettingsJson.settings.banners[0]?.id).toBe('ban-shop-top');
+    expect(updatedSettingsJson.settings.navigationItems[1]?.parentId).toBe('nav-parent');
+
+    // Verify XSS sanitization & SEO fields across static pages including contact
+    expect(updatedSettingsJson.settings.staticPages.about?.body).not.toContain('<script');
+    expect(updatedSettingsJson.settings.staticPages.about?.body).not.toContain('onclick');
+    expect(updatedSettingsJson.settings.staticPages.about?.seoTitle).toBe('About Us | JUNIHA CARE');
+    expect(updatedSettingsJson.settings.staticPages.contact?.title).toBe('Contact Our Team');
+    expect(updatedSettingsJson.settings.staticPages.contact?.body).not.toContain('javascript:');
+    expect(Object.keys(updatedSettingsJson.settings.staticPages)).toEqual(
+      expect.arrayContaining(['about', 'contact', 'faq', 'shipping', 'returns', 'privacy', 'terms'])
+    );
+
+    // 5. Public catalog reflects published theme, banners, nav, and staticPages
+    const refreshedCatalog = (await (
+      await fetch(`${srv.baseUrl}/api/v1/catalog`)
+    ).json()) as {
+      settings: {
+        storeName: string;
+        faviconUrl?: string;
+        socialLinks?: { youtube?: string };
+        themeSettings?: { published: { primaryColor: string } };
+      };
+    };
+    expect(refreshedCatalog.settings.storeName).toBe('JUNIHA CARE STUDIO');
+    expect(refreshedCatalog.settings.faviconUrl).toBe('https://example.com/favicon.png');
+    expect(refreshedCatalog.settings.socialLinks?.youtube).toBe('https://youtube.com/@junihacare');
+    expect(refreshedCatalog.settings.themeSettings?.published.primaryColor).toBe('#4A153B');
+
+    // 6. Bilingual + SEO fields on Category & Brand persist cleanly
+    const catCreateRes = await fetch(`${srv.baseUrl}/api/v1/admin/categories`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Essences',
+        nameBn: 'এসেন্স',
+        description: 'Hydrating essence collection',
+        descriptionBn: 'হাইড্রেটিং এসেন্স সংগ্রহ',
+        sortOrder: 12,
+        active: true,
+        seoTitle: 'Korean Essences BD',
+        seoTitleBn: 'কোরিয়ান এসেন্স',
+        seoDescription: 'Authentic essences in Bangladesh.',
+        seoDescriptionBn: 'বাংলাদেশে অরিজিনাল এসেন্স।',
+      }),
+    });
+    expect(catCreateRes.status).toBe(200);
+    const catCreated = (await catCreateRes.json()) as {
+      category: { nameBn: string; seoTitle?: string; seoTitleBn?: string };
+    };
+    expect(catCreated.category.nameBn).toBe('এসেন্স');
+    expect(catCreated.category.seoTitle).toBe('Korean Essences BD');
+    expect(catCreated.category.seoTitleBn).toBe('কোরিয়ান এসেন্স');
+  });
 });
 
 

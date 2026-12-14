@@ -249,9 +249,14 @@ export function CartDrawer() {
                 </div>
               )}
               {comboSavingsBdt > 0 && (
-                <div className="flex items-center justify-between font-semibold text-[#3F6A4F]">
-                  <span>Combo Bundle Privilege</span>
-                  <span className="tabular-nums">-{formatBdt(comboSavingsBdt)}</span>
+                <div className="flex items-center justify-between gap-2 font-semibold text-[#3F6A4F]">
+                  <span className="truncate">
+                    Combo Privilege
+                    {cartValidation?.appliedCombos && cartValidation.appliedCombos.length > 0
+                      ? ` (${cartValidation.appliedCombos.map((c) => c.title).join(', ')})`
+                      : ''}
+                  </span>
+                  <span className="shrink-0 tabular-nums">-{formatBdt(comboSavingsBdt)}</span>
                 </div>
               )}
               <div className="flex items-center justify-between text-[#754C62]">

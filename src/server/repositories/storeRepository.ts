@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { INITIAL_SNAPSHOT } from '../../data/seedCatalog.ts';
-import type { StoreSnapshot } from '../../types/store.ts';
+import type {
+  AdminPermissionKey,
+  AdminRole,
+  AdminUserPublic,
+  AuditLogEntry,
+  CustomerAccount,
+  StoreSnapshot,
+} from '../../types/store.ts';
 import { DEFAULT_DELIVERY_ZONES } from '../../utils/deliveryHelpers.ts';
 import {
   buildSeedInventoryData,
@@ -12,9 +19,24 @@ import {
   productMatchesSkinType,
 } from '../../utils/skinTaxonomyHelpers.ts';
 import { normalizePaymentSettings } from '../../utils/paymentHelpers.ts';
+import { resolveRolePermissionsMap } from '../../utils/rbacHelpers.ts';
 
-export interface ServerStoreState extends StoreSnapshot {
+export interface CustomerServerRecord extends CustomerAccount {
+  passwordHash?: string;
+  resetCodeHash?: string;
+  resetExpiresAt?: string;
+}
+
+export interface AdminServerUser extends AdminUserPublic {
+  passwordHash: string;
+}
+
+export interface ServerStoreState extends Omit<StoreSnapshot, 'customers'> {
+  customers: CustomerServerRecord[];
   adminPasswordHash?: string;
+  adminUsers?: AdminServerUser[];
+  rolePermissions?: Partial<Record<AdminRole, AdminPermissionKey[]>>;
+  auditLogs?: AuditLogEntry[];
 }
 
 export interface TransactionOutcome<T> {
@@ -401,6 +423,9 @@ export class FileStoreRepository implements IServerStoreRepository {
               : [],
             carts:
               parsed.carts && typeof parsed.carts === 'object' ? parsed.carts : {},
+            adminUsers: Array.isArray(parsed.adminUsers) ? parsed.adminUsers : [],
+            rolePermissions: resolveRolePermissionsMap(parsed.rolePermissions),
+            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           });
           return this.memoryCache;
         }

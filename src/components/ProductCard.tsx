@@ -10,6 +10,7 @@ import {
   getTotalProductStock,
   productUsesVariants,
 } from '../utils/productHelpers';
+import { pickLocalized } from '../utils/websiteHelpers';
 import { ProductVisual } from './ProductVisual';
 
 interface ProductCardProps {
@@ -17,7 +18,15 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product }: ProductCardProps) {
-  const { settings, locale, openProductModal, addToCart, wishlist, toggleWishlist } = useStore();
+  const {
+    settings,
+    locale,
+    banglaEnabled,
+    openProductModal,
+    addToCart,
+    wishlist,
+    toggleWishlist,
+  } = useStore();
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
 
   const usesVariants = productUsesVariants(product);
@@ -33,12 +42,12 @@ export function ProductCard({ product }: ProductCardProps) {
   const lowThreshold = resolveLowStockThreshold(product, variant ?? null, settings);
   const isWishlisted = wishlist.includes(product.id);
   const isOutOfStock = !variant || variantStock <= 0;
-  const displayName = locale === 'bn' && product.nameBn ? product.nameBn : product.name;
+  const displayName = pickLocalized(product.name, product.nameBn, locale, banglaEnabled);
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[#E9DCE2] bg-white transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-12px_rgba(87,36,63,0.14)]">
+    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[#E9DCE2] bg-[var(--jc-card-bg)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-12px_rgba(87,36,63,0.14)]">
       {/* Studio Image Area */}
-      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EDE9D0]/45">
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--jc-secondary)]/45">
         <button
           type="button"
           onClick={() => openProductModal(product.id)}
@@ -53,7 +62,7 @@ export function ProductCard({ product }: ProductCardProps) {
 
         {/* Single Discount Badge only when on sale */}
         {effectivePrice?.isOnSale && (
-          <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-[var(--jc-accent)] px-2 py-1 text-[11px] font-semibold text-white tabular-nums shadow-xs">
+          <span className="pointer-events-none absolute top-3 left-3 rounded-md bg-[var(--jc-discount)] px-2 py-1 text-[11px] font-semibold text-white tabular-nums shadow-xs">
             -{effectivePrice.discountPercent}%
           </span>
         )}
@@ -69,7 +78,7 @@ export function ProductCard({ product }: ProductCardProps) {
             className={`absolute top-3 right-3 flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 ${
               isWishlisted
                 ? 'border-[var(--jc-accent)] bg-[#F8DDE9] text-[var(--jc-accent)]'
-                : 'border-[#E9DCE2] bg-white/95 text-[#754C62] hover:text-[var(--jc-accent)]'
+                : 'border-[#E9DCE2] bg-[var(--jc-card-bg)]/95 text-[var(--jc-paragraph)] hover:text-[var(--jc-accent)]'
             }`}
           >
             <Heart className={`h-4 w-4 ${isWishlisted ? 'fill-current' : ''}`} />
@@ -79,8 +88,8 @@ export function ProductCard({ product }: ProductCardProps) {
 
       {/* Clean, Minimal Product Metadata & Actions */}
       <div className="flex flex-1 flex-col p-5">
-        <div className="flex items-center justify-between gap-2 text-[11px] text-[#754C62]">
-          <span className="truncate font-semibold uppercase tracking-wider text-[#754C62]">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--jc-paragraph)]">
+          <span className="truncate font-semibold uppercase tracking-wider text-[var(--jc-paragraph)]">
             {product.brand}
           </span>
           {totalStock === 0 ? (
@@ -97,7 +106,7 @@ export function ProductCard({ product }: ProductCardProps) {
         <button
           type="button"
           onClick={() => openProductModal(product.id)}
-          className="mt-1.5 line-clamp-2 text-left text-base font-semibold leading-snug text-[#57243F] transition-colors hover:text-[var(--jc-accent)]"
+          className="mt-1.5 line-clamp-2 text-left text-base font-semibold leading-snug text-[var(--jc-heading)] transition-colors hover:text-[var(--jc-link)]"
         >
           {displayName}
         </button>
@@ -123,7 +132,7 @@ export function ProductCard({ product }: ProductCardProps) {
                       ? 'border-[var(--jc-accent)] bg-[#F8DDE9]/75 text-[#A60062]'
                       : vOut
                       ? 'border-[#E9DCE2] bg-[#F2F0F1]/70 text-[#8A6779] line-through'
-                      : 'border-[#E9DCE2] bg-[#FFF9F5] text-[#57243F] hover:border-[#E9A3BD]'
+                      : 'border-[#E9DCE2] bg-[var(--jc-bg)] text-[var(--jc-heading)] hover:border-[#E9A3BD]'
                   }`}
                 >
                   {v.shadeHex && (
@@ -143,7 +152,7 @@ export function ProductCard({ product }: ProductCardProps) {
         {/* Price + Add to Bag anchored cleanly to bottom */}
         <div className="mt-auto flex items-center justify-between gap-3 border-t border-[#F2F0F1] pt-4">
           <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
-            <span className="text-base font-bold text-[#57243F]">
+            <span className="text-base font-bold text-[var(--jc-price)]">
               {formatBdt(effectivePrice?.effectivePriceBdt ?? 0)}
             </span>
             {effectivePrice?.isOnSale && (
@@ -157,7 +166,7 @@ export function ProductCard({ product }: ProductCardProps) {
             type="button"
             disabled={isOutOfStock}
             onClick={() => variant && addToCart(product.id, variant.id, 1)}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-[#57243F] px-3.5 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[var(--jc-accent)] disabled:cursor-not-allowed disabled:bg-[#F2F0F1] disabled:text-[#754C62] whitespace-nowrap"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-[var(--jc-btn-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--jc-btn-text)] transition-colors duration-150 hover:bg-[var(--jc-btn-hover)] disabled:cursor-not-allowed disabled:bg-[#F2F0F1] disabled:text-[#754C62] whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{isOutOfStock ? 'Sold Out' : 'Add to Bag'}</span>

@@ -626,6 +626,195 @@ describe('OrderService (Modular Monolith Business Logic)', () => {
       expect(finalRefund.order.refundedAmountBdt).toBe(paidOrderRes.order.totalBdt);
     }
   });
+
+  it('enforces coupon schedules, maxDiscountBdt caps, usageLimitTotal, perCustomerLimit, product/category scoping, and restores usage on cancellation', async () => {
+    const repo = new MemoryStoreRepository();
+    const orderService = createOrderService(repo);
+    const nowMs = Date.now();
+
+    await repo.transact((draft) => {
+      draft.promos.push(
+        {
+          code: 'SERUMCAP20',
+          description: '20% off serums up to 300 BDT',
+          discountType: 'percent',
+          discountValue: 20,
+          minOrderBdt: 1000,
+          maxDiscountBdt: 300,
+          startsAt: new Date(nowMs - 3600_000).toISOString(),
+          expiresAt: new Date(nowMs + 86400_000).toISOString(),
+          usageLimitTotal: 2,
+          usageCount: 0,
+          perCustomerLimit: 1,
+          allowedCategoryIds: ['cat-serum'],
+          active: true,
+        },
+        {
+          code: 'EXPIRED50',
+          description: 'Expired coupon',
+          discountType: 'fixed',
+          discountValue: 500,
+          minOrderBdt: 500,
+          expiresAt: new Date(nowMs - 3600_000).toISOString(),
+          active: true,
+        }
+      );
+      return { commit: true, result: undefined };
+    });
+
+    // Expired coupon is invalid
+    const expiredQuote = orderService.validateCart({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      promoCode: 'EXPIRED50',
+    });
+    expect(expiredQuote.promoValid).toBe(false);
+    expect(expiredQuote.promoDiscountBdt).toBe(0);
+
+    // Non-serum item fails scoped SERUMCAP20
+    const wrongCategoryQuote = orderService.validateCart({
+      items: [{ productId: 'prod-boj-sunscreen', variantId: 'var-boj-50ml', quantity: 1 }],
+      promoCode: 'SERUMCAP20',
+    });
+    expect(wrongCategoryQuote.promoValid).toBe(false);
+    expect(wrongCategoryQuote.promoDiscountBdt).toBe(0);
+
+    // Serum (2150 BDT): 20% = 430 -> capped at maxDiscountBdt = 300
+    const capQuote = orderService.validateCart({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      promoCode: 'SERUMCAP20',
+      customerPhone: '01711112222',
+    });
+    expect(capQuote.promoValid).toBe(true);
+    expect(capQuote.promoDiscountBdt).toBe(300);
+
+    // First order by Customer A succeeds & increments usageCount to 1
+    const firstOrder = await orderService.createOrder({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      customer: {
+        fullName: 'Customer One',
+        phone: '01711112222',
+        deliveryZone: 'Inside Dhaka',
+        areaOrDistrict: 'Banani',
+        streetAddress: 'Road 4, Banani',
+      },
+      paymentMethod: 'Cash on Delivery',
+      promoCode: 'SERUMCAP20',
+    });
+    expect(firstOrder.ok).toBe(true);
+    if (!firstOrder.ok) return;
+    expect(firstOrder.order.discountBdt).toBe(300);
+    expect(repo.read().promos.find((p) => p.code === 'SERUMCAP20')?.usageCount).toBe(1);
+
+    // Second redemption by Customer A is blocked by perCustomerLimit (1)
+    const repeatCustomerQuote = orderService.validateCart({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      promoCode: 'SERUMCAP20',
+      customerPhone: '01711112222',
+    });
+    expect(repeatCustomerQuote.promoValid).toBe(false);
+
+    // Customer B uses the 2nd global slot -> usageCount reaches 2 (usageLimitTotal)
+    const secondOrder = await orderService.createOrder({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      customer: {
+        fullName: 'Customer Two',
+        phone: '01833334444',
+        deliveryZone: 'Inside Dhaka',
+        areaOrDistrict: 'Gulshan',
+        streetAddress: 'Road 9, Gulshan',
+      },
+      paymentMethod: 'Cash on Delivery',
+      promoCode: 'SERUMCAP20',
+    });
+    expect(secondOrder.ok).toBe(true);
+    expect(repo.read().promos.find((p) => p.code === 'SERUMCAP20')?.usageCount).toBe(2);
+
+    // Customer C cannot use coupon once usageLimitTotal is exhausted
+    const exhaustedQuote = orderService.validateCart({
+      items: [{ productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 }],
+      promoCode: 'SERUMCAP20',
+      customerPhone: '01955556666',
+    });
+    expect(exhaustedQuote.promoValid).toBe(false);
+
+    // Cancelling firstOrder decrements usageCount back to 1
+    await orderService.updateOrderStatus(firstOrder.order.id, 'Cancelled');
+    expect(repo.read().promos.find((p) => p.code === 'SERUMCAP20')?.usageCount).toBe(1);
+  });
+
+  it('computes multi-quantity combo bundle savings and deducts exact FEFO inventory', async () => {
+    const repo = new MemoryStoreRepository();
+    const orderService = createOrderService(repo);
+
+    // Add a combo requiring 2x COSRX Snail Essence (2 * 1750 = 3500) + 1x Ordinary Glycolic (1850) = 5350 regular -> 4500 combo (850 savings)
+    await repo.transact((draft) => {
+      draft.combos.push({
+        id: 'combo-double-glow',
+        title: 'Double Glow Barrier Bundle',
+        titleBn: 'ডাবল গ্লো বান্ডেল',
+        subtitle: '2x COSRX + 1x Glycolic',
+        items: [
+          { productId: 'prod-cosrx-snail-essence', variantId: 'var-cosrx-100ml', quantity: 2 },
+          { productId: 'prod-ordinary-glycolic', variantId: 'var-ord-240ml', quantity: 1 },
+        ],
+        bundlePriceBdt: 4500,
+        active: true,
+      });
+      return { commit: true, result: undefined };
+    });
+
+    const cosrxBefore =
+      repo
+        .read()
+        .products.find((p) => p.id === 'prod-cosrx-snail-essence')
+        ?.variants.find((v) => v.id === 'var-cosrx-100ml')?.stock ?? 0;
+
+    // 1x COSRX is NOT enough to trigger combo (needs 2)
+    const partialQuote = orderService.validateCart({
+      items: [
+        { productId: 'prod-cosrx-snail-essence', variantId: 'var-cosrx-100ml', quantity: 1 },
+        { productId: 'prod-ordinary-glycolic', variantId: 'var-ord-240ml', quantity: 1 },
+      ],
+    });
+    expect(partialQuote.comboSavingsBdt).toBe(0);
+
+    // 2x COSRX + 1x Glycolic triggers 850 BDT savings
+    const fullQuote = orderService.validateCart({
+      items: [
+        { productId: 'prod-cosrx-snail-essence', variantId: 'var-cosrx-100ml', quantity: 2 },
+        { productId: 'prod-ordinary-glycolic', variantId: 'var-ord-240ml', quantity: 1 },
+      ],
+    });
+    expect(fullQuote.comboSavingsBdt).toBe(850);
+    expect(fullQuote.appliedCombos?.map((c) => c.title)).toContain(
+      'Double Glow Barrier Bundle'
+    );
+
+    const orderRes = await orderService.createOrder({
+      items: [
+        { productId: 'prod-cosrx-snail-essence', variantId: 'var-cosrx-100ml', quantity: 2 },
+        { productId: 'prod-ordinary-glycolic', variantId: 'var-ord-240ml', quantity: 1 },
+      ],
+      customer: {
+        fullName: 'Samia Haque',
+        phone: '01712340099',
+        deliveryZone: 'Inside Dhaka',
+        areaOrDistrict: 'Mirpur',
+        streetAddress: 'Sector 2, Mirpur, Dhaka',
+      },
+      paymentMethod: 'Cash on Delivery',
+    });
+    expect(orderRes.ok).toBe(true);
+    if (!orderRes.ok) return;
+    expect(orderRes.order.discountBdt).toBe(850);
+
+    const cosrxAfter =
+      repo
+        .read()
+        .products.find((p) => p.id === 'prod-cosrx-snail-essence')
+        ?.variants.find((v) => v.id === 'var-cosrx-100ml')?.stock ?? -1;
+    expect(cosrxAfter).toBe(cosrxBefore - 2);
+  });
 });
 
 

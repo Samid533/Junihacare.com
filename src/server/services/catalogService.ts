@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import type {
   BrandRecord,
   CategoryRecord,
   ComboOffer,
   CustomerAccount,
+  CustomerAccountStatus,
   DeliveryZoneConfig,
   Product,
   ProductReview,
@@ -43,7 +45,24 @@ import {
   resolveProductStatus,
   sanitizeProductForPublic,
 } from '../../utils/productHelpers.ts';
-import type { IServerStoreRepository } from '../repositories/storeRepository.ts';
+import { evaluateComboOffer, isDateWindowActive } from '../../utils/promoHelpers.ts';
+import { hasAdminPermission } from '../../utils/rbacHelpers.ts';
+import {
+  findMenuCycleItemIds,
+  isSafeNavigationHref,
+  normalizeThemeSettings,
+  sanitizeRichTextHtml,
+} from '../../utils/websiteHelpers.ts';
+import type {
+  CustomerServerRecord,
+  IServerStoreRepository,
+} from '../repositories/storeRepository.ts';
+import { appendAuditLogInState } from './auditService.ts';
+import {
+  hashPasscode,
+  verifyPasscodeHash,
+  type AdminActor,
+} from './authService.ts';
 import {
   deductStockFEFOInDraft,
   ensureDraftInventoryArrays,
@@ -70,6 +89,33 @@ export function sanitizeSettings(settings: StoreSettings): PublicSettings {
   return safe;
 }
 
+export function sanitizeCustomerForClient(
+  customer: CustomerServerRecord
+): CustomerAccount {
+  const {
+    passwordHash,
+    resetCodeHash: _omitResetHash,
+    resetExpiresAt: _omitResetExp,
+    ...safe
+  } = customer;
+  return {
+    ...safe,
+    accountStatus: customer.accountStatus ?? 'active',
+    hasPassword: Boolean(passwordHash),
+  };
+}
+
+function stripCostPricesFromProduct(product: Product): Product {
+  const { costPriceBdt: _omitCost, ...rest } = product;
+  return {
+    ...rest,
+    variants: product.variants.map((v) => {
+      const { costPriceBdt: _vCost, ...vRest } = v;
+      return vRest;
+    }),
+  };
+}
+
 function computePopularityMap(
   state: ReturnType<IServerStoreRepository['read']>
 ): Map<string, number> {
@@ -94,6 +140,8 @@ function computePopularityMap(
 }
 
 export function createCatalogService(repo: IServerStoreRepository) {
+  const reviewRateMap = new Map<string, number[]>();
+
   const getPublicStorefront = () => {
     const state = repo.read();
     const now = new Date();
@@ -101,6 +149,16 @@ export function createCatalogService(repo: IServerStoreRepository) {
     const activeReviews = [...(state.reviews ?? [])]
       .filter((r) => r.active)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const publicCombos = state.combos.filter((c) => {
+      if (!c.active) return false;
+      const ev = evaluateComboOffer(c, state.products, now);
+      return ev.windowActive;
+    });
+
+    const publicPromos = state.promos.filter(
+      (p) => p.active && isDateWindowActive(p.startsAt, p.expiresAt, now).active
+    );
 
     return {
       products: state.products
@@ -115,21 +173,29 @@ export function createCatalogService(repo: IServerStoreRepository) {
       brands: sortBrands(state.brands.filter((b) => b.active && !b.archived)),
       skinTypes: sortSkinTaxonomy(state.skinTypes.filter((st) => st.active)),
       skinConcerns: sortSkinTaxonomy(state.skinConcerns.filter((sc) => sc.active)),
-      combos: state.combos.filter((c) => c.active),
-      promos: state.promos.filter((p) => p.active),
+      combos: publicCombos,
+      promos: publicPromos,
       reviews: activeReviews,
       settings: sanitizeSettings(state.settings),
     };
   };
 
-  const getAdminStorefront = () => {
+  const getAdminStorefront = (actor?: AdminActor) => {
     const state = repo.read();
     const popularityMap = computePopularityMap(state);
+    const canSeeCosts = !actor || hasAdminPermission(actor.permissions, 'reports.profit');
+    const canSeeCustomers = !actor || hasAdminPermission(actor.permissions, 'customers.manage') || hasAdminPermission(actor.permissions, 'orders.manage');
+    const canSeeOrders = !actor || hasAdminPermission(actor.permissions, 'orders.manage') || hasAdminPermission(actor.permissions, 'dashboard.view');
+    const canSeeInventory = !actor || hasAdminPermission(actor.permissions, 'inventory.manage') || hasAdminPermission(actor.permissions, 'catalog.manage');
+
     return {
-      products: state.products.map((p) => ({
-        ...p,
-        popularityScore: popularityMap.get(p.id) ?? 0,
-      })),
+      products: state.products.map((p) => {
+        const base = canSeeCosts ? p : stripCostPricesFromProduct(p);
+        return {
+          ...base,
+          popularityScore: popularityMap.get(p.id) ?? 0,
+        };
+      }),
       categories: [...state.categories].sort(
         (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)
       ),
@@ -139,12 +205,20 @@ export function createCatalogService(repo: IServerStoreRepository) {
       combos: state.combos,
       promos: state.promos,
       reviews: [...(state.reviews ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-      orders: state.orders,
-      customers: state.customers,
-      inventoryBatches: state.inventoryBatches ?? [],
-      purchaseEntries: state.purchaseEntries ?? [],
-      stockMovements: state.stockMovements ?? [],
-      returnRecords: state.returnRecords ?? [],
+      orders: canSeeOrders ? state.orders : [],
+      customers: canSeeCustomers ? state.customers.map(sanitizeCustomerForClient) : [],
+      inventoryBatches: canSeeInventory
+        ? (state.inventoryBatches ?? []).map((b) =>
+            canSeeCosts ? b : { ...b, unitCostBdt: undefined }
+          )
+        : [],
+      purchaseEntries: canSeeInventory
+        ? (state.purchaseEntries ?? []).map((pe) =>
+            canSeeCosts ? pe : { ...pe, unitCostBdt: undefined, totalCostBdt: undefined }
+          )
+        : [],
+      stockMovements: canSeeInventory ? state.stockMovements ?? [] : [],
+      returnRecords: canSeeInventory ? state.returnRecords ?? [] : [],
       settings: sanitizeSettings(state.settings),
     };
   };
@@ -572,10 +646,15 @@ export function createCatalogService(repo: IServerStoreRepository) {
       name: input.name.trim(),
       nameBn: input.nameBn.trim(),
       description: input.description?.trim() ?? '',
+      descriptionBn: input.descriptionBn?.trim() || undefined,
       imageUrl: input.imageUrl?.trim() || undefined,
       parentId,
       sortOrder: input.sortOrder,
       active: input.active,
+      seoTitle: input.seoTitle?.trim() || undefined,
+      seoTitleBn: input.seoTitleBn?.trim() || undefined,
+      seoDescription: input.seoDescription?.trim() || undefined,
+      seoDescriptionBn: input.seoDescriptionBn?.trim() || undefined,
     };
 
     const previous = state.categories.find((c) => c.id === normalizedCat.id);
@@ -923,7 +1002,9 @@ export function createCatalogService(repo: IServerStoreRepository) {
       active: Boolean(input.archived) ? false : input.active,
       archived: Boolean(input.archived),
       seoTitle: input.seoTitle?.trim() || undefined,
+      seoTitleBn: input.seoTitleBn?.trim() || undefined,
       seoDescription: input.seoDescription?.trim() || undefined,
+      seoDescriptionBn: input.seoDescriptionBn?.trim() || undefined,
     };
 
     const brands = previous
@@ -1362,55 +1443,252 @@ export function createCatalogService(repo: IServerStoreRepository) {
     return { ok: true };
   };
 
-  const upsertCombo = (combo: ComboOffer): ComboOffer => {
+  const upsertCombo = (combo: ComboOffer, actor?: AdminActor): ComboOffer => {
     const state = repo.read();
-    const exists = state.combos.some((c) => c.id === combo.id);
+    const normalized: ComboOffer = {
+      ...combo,
+      description: combo.description?.trim() || undefined,
+      imageUrl: combo.imageUrl?.trim() || undefined,
+      startsAt: combo.startsAt?.trim() || undefined,
+      expiresAt: combo.expiresAt?.trim() || undefined,
+      items: combo.items.map((ci) => ({
+        productId: ci.productId,
+        variantId: ci.variantId,
+        quantity: Math.max(1, Math.round(ci.quantity ?? 1)),
+      })),
+    };
+    const exists = state.combos.some((c) => c.id === normalized.id);
     const combos = exists
-      ? state.combos.map((c) => (c.id === combo.id ? combo : c))
-      : [combo, ...state.combos];
-    repo.write({ ...state, combos });
-    return combo;
-  };
-
-  const deleteCombo = (comboId: string): boolean => {
-    const state = repo.read();
-    const next = state.combos.filter((c) => c.id !== comboId);
-    if (next.length === state.combos.length) return false;
-    repo.write({ ...state, combos: next });
-    return true;
-  };
-
-  const upsertPromo = (promo: PromoCode): PromoCode => {
-    const state = repo.read();
-    const normalized = { ...promo, code: promo.code.trim().toUpperCase() };
-    const exists = state.promos.some((p) => p.code === normalized.code);
-    const promos = exists
-      ? state.promos.map((p) => (p.code === normalized.code ? normalized : p))
-      : [normalized, ...state.promos];
-    repo.write({ ...state, promos });
+      ? state.combos.map((c) => (c.id === normalized.id ? normalized : c))
+      : [normalized, ...state.combos];
+    const nextState = { ...state, combos };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'promotions',
+      action: exists ? 'COMBO_UPDATED' : 'COMBO_CREATED',
+      entityType: 'combo_offer',
+      entityId: normalized.id,
+      summary: `${exists ? 'Updated' : 'Created'} combo offer "${normalized.title}" at ৳${normalized.bundlePriceBdt}.`,
+    });
+    repo.write(nextState);
     return normalized;
   };
 
-  const deletePromo = (code: string): boolean => {
+  const deleteCombo = (comboId: string, actor?: AdminActor): boolean => {
+    const state = repo.read();
+    const target = state.combos.find((c) => c.id === comboId);
+    const next = state.combos.filter((c) => c.id !== comboId);
+    if (next.length === state.combos.length) return false;
+    const nextState = { ...state, combos: next };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'promotions',
+      action: 'COMBO_DELETED',
+      entityType: 'combo_offer',
+      entityId: comboId,
+      summary: `Deleted combo offer "${target?.title ?? comboId}".`,
+    });
+    repo.write(nextState);
+    return true;
+  };
+
+  const upsertPromo = (promo: PromoCode, actor?: AdminActor): PromoCode => {
+    const state = repo.read();
+    const upperCode = promo.code.trim().toUpperCase();
+    const existing = state.promos.find((p) => p.code.toUpperCase() === upperCode);
+    const normalized: PromoCode = {
+      ...promo,
+      code: upperCode,
+      maxDiscountBdt:
+        typeof promo.maxDiscountBdt === 'number' && promo.maxDiscountBdt > 0
+          ? promo.maxDiscountBdt
+          : undefined,
+      startsAt: promo.startsAt?.trim() || undefined,
+      expiresAt: promo.expiresAt?.trim() || undefined,
+      usageLimitTotal:
+        typeof promo.usageLimitTotal === 'number' && promo.usageLimitTotal > 0
+          ? promo.usageLimitTotal
+          : undefined,
+      usageCount:
+        typeof promo.usageCount === 'number'
+          ? Math.max(0, promo.usageCount)
+          : existing?.usageCount ?? 0,
+      perCustomerLimit:
+        typeof promo.perCustomerLimit === 'number' && promo.perCustomerLimit > 0
+          ? promo.perCustomerLimit
+          : undefined,
+      allowedProductIds:
+        Array.isArray(promo.allowedProductIds) && promo.allowedProductIds.length > 0
+          ? Array.from(new Set(promo.allowedProductIds))
+          : undefined,
+      allowedCategoryIds:
+        Array.isArray(promo.allowedCategoryIds) && promo.allowedCategoryIds.length > 0
+          ? Array.from(new Set(promo.allowedCategoryIds))
+          : undefined,
+    };
+    const promos = existing
+      ? state.promos.map((p) => (p.code.toUpperCase() === upperCode ? normalized : p))
+      : [normalized, ...state.promos];
+    const nextState = { ...state, promos };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'promotions',
+      action: existing ? 'COUPON_UPDATED' : 'COUPON_CREATED',
+      entityType: 'promo_code',
+      entityId: normalized.code,
+      summary: `${existing ? 'Updated' : 'Created'} coupon ${normalized.code} (${normalized.discountType === 'percent' ? `${normalized.discountValue}%` : `৳${normalized.discountValue}`}, ${normalized.active ? 'active' : 'inactive'}).`,
+    });
+    repo.write(nextState);
+    return normalized;
+  };
+
+  const deletePromo = (code: string, actor?: AdminActor): boolean => {
     const state = repo.read();
     const upper = code.trim().toUpperCase();
     const next = state.promos.filter((p) => p.code.toUpperCase() !== upper);
     if (next.length === state.promos.length) return false;
-    repo.write({ ...state, promos: next });
+    const nextState = { ...state, promos: next };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'promotions',
+      action: 'COUPON_DELETED',
+      entityType: 'promo_code',
+      entityId: upper,
+      summary: `Deleted coupon code ${upper}.`,
+    });
+    repo.write(nextState);
     return true;
   };
 
   const updateSettings = (
     incoming: Omit<PublicSettings, 'navigationItems' | 'wishlistEnabled'> &
-      Partial<Pick<PublicSettings, 'navigationItems' | 'wishlistEnabled'>>
-  ): PublicSettings => {
+      Partial<Pick<PublicSettings, 'navigationItems' | 'wishlistEnabled'>>,
+    actor?: AdminActor
+  ): { ok: true; settings: PublicSettings } | { ok: false; status: number; error: string } => {
     const state = repo.read();
     const sortedSections = [...incoming.homepageSections].sort(
       (a, b) => a.sortOrder - b.sortOrder
     );
     const heroSection = sortedSections.find((s) => s.id === 'hero');
     const syncedHeadline = heroSection?.title?.trim() || incoming.heroHeadline;
+    const syncedHeadlineBn =
+      heroSection?.titleBn?.trim() || incoming.heroHeadlineBn || state.settings.heroHeadlineBn;
     const syncedSubtitle = heroSection?.subtitle?.trim() || incoming.heroSubtitle;
+    const syncedSubtitleBn =
+      heroSection?.subtitleBn?.trim() ||
+      incoming.heroSubtitleBn ||
+      state.settings.heroSubtitleBn;
+
+    // Validate hierarchical navigation items (reject cycles, dangling parent IDs, and unsafe URLs)
+    let nextNavigationItems = state.settings.navigationItems;
+    if (incoming.navigationItems && incoming.navigationItems.length > 0) {
+      const cleanedNav = incoming.navigationItems.map((item) => ({
+        ...item,
+        id: item.id.trim(),
+        parentId: item.parentId?.trim() ? item.parentId.trim() : null,
+        customUrl: item.customUrl?.trim() || undefined,
+      }));
+      const idSet = new Set(cleanedNav.map((i) => i.id));
+      for (const nav of cleanedNav) {
+        if (nav.customUrl && !isSafeNavigationHref(nav.customUrl)) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Navigation link "${nav.label}" contains an unsafe or invalid URL.`,
+          };
+        }
+        if (nav.parentId === nav.id) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Navigation item "${nav.label}" cannot be its own parent.`,
+          };
+        }
+        if (nav.parentId && !idSet.has(nav.parentId)) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Navigation item "${nav.label}" references a parent menu that no longer exists.`,
+          };
+        }
+      }
+      const cyclicIds = findMenuCycleItemIds(cleanedNav);
+      if (cyclicIds.length > 0) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Circular parent-child menu relationships are not allowed.',
+        };
+      }
+      nextNavigationItems = cleanedNav.sort((a, b) => a.sortOrder - b.sortOrder);
+    }
+
+    // Validate banners & safe CTA URLs
+    let nextBanners = state.settings.banners ?? [];
+    if (Array.isArray(incoming.banners)) {
+      for (const b of incoming.banners) {
+        if (b.ctaUrl && !isSafeNavigationHref(b.ctaUrl)) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Banner "${b.title}" contains an unsafe CTA URL.`,
+          };
+        }
+      }
+      nextBanners = [...incoming.banners]
+        .map((b, idx) => ({
+          ...b,
+          id: b.id.trim(),
+          title: b.title.trim(),
+          titleBn: b.titleBn?.trim() || undefined,
+          subtitle: b.subtitle?.trim() || undefined,
+          subtitleBn: b.subtitleBn?.trim() || undefined,
+          desktopImageUrl: b.desktopImageUrl.trim(),
+          mobileImageUrl: b.mobileImageUrl?.trim() || undefined,
+          ctaText: b.ctaText?.trim() || undefined,
+          ctaTextBn: b.ctaTextBn?.trim() || undefined,
+          ctaUrl: b.ctaUrl?.trim() || undefined,
+          sortOrder: typeof b.sortOrder === 'number' ? b.sortOrder : idx + 1,
+        }))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    }
+
+    // Sanitize static page rich-text bodies (EN + BN) and preserve SEO fields
+    let nextStaticPages = state.settings.staticPages;
+    if (incoming.staticPages) {
+      const sanitizedPages: StoreSettings['staticPages'] = {
+        ...(state.settings.staticPages ?? {}),
+      };
+      for (const [key, page] of Object.entries(incoming.staticPages)) {
+        if (!page) continue;
+        sanitizedPages[key as keyof NonNullable<StoreSettings['staticPages']>] = {
+          title: page.title.trim(),
+          titleBn: page.titleBn?.trim() || undefined,
+          subtitle: page.subtitle?.trim() || undefined,
+          subtitleBn: page.subtitleBn?.trim() || undefined,
+          body: sanitizeRichTextHtml(page.body),
+          bodyBn: page.bodyBn?.trim() ? sanitizeRichTextHtml(page.bodyBn) : undefined,
+          seoTitle: page.seoTitle?.trim() || undefined,
+          seoTitleBn: page.seoTitleBn?.trim() || undefined,
+          seoDescription: page.seoDescription?.trim() || undefined,
+          seoDescriptionBn: page.seoDescriptionBn?.trim() || undefined,
+          updatedAt: page.updatedAt || new Date().toISOString(),
+        };
+      }
+      nextStaticPages = sanitizedPages;
+    }
 
     let nextZones: DeliveryZoneConfig[];
     if (Array.isArray(incoming.deliveryZones) && incoming.deliveryZones.length > 0) {
@@ -1465,14 +1743,62 @@ export function createCatalogService(repo: IServerStoreRepository) {
       nextPaymentSettings.methods.nagad.enabled ||
       nextPaymentSettings.methods.manualVerification.enabled;
 
+    const nextThemeSettings = normalizeThemeSettings({
+      accentPreset: incoming.accentPreset,
+      themeSettings: incoming.themeSettings ?? state.settings.themeSettings,
+    });
+
+    const nextLanguageSettings = incoming.languageSettings
+      ? {
+          banglaEnabled:
+            typeof incoming.languageSettings.banglaEnabled === 'boolean'
+              ? incoming.languageSettings.banglaEnabled
+              : true,
+          defaultLocale: incoming.languageSettings.defaultLocale,
+          customTranslations: incoming.languageSettings.customTranslations ?? { en: {}, bn: {} },
+        }
+      : state.settings.languageSettings ?? {
+          banglaEnabled: true,
+          defaultLocale: 'en',
+          customTranslations: { en: {}, bn: {} },
+        };
+
     const updated: StoreSettings = {
       ...state.settings,
       ...incoming,
+      logoUrl:
+        typeof incoming.logoUrl === 'string'
+          ? incoming.logoUrl.trim() || undefined
+          : state.settings.logoUrl,
+      footerLogoUrl:
+        typeof incoming.footerLogoUrl === 'string'
+          ? incoming.footerLogoUrl.trim() || undefined
+          : state.settings.footerLogoUrl,
+      faviconUrl:
+        typeof incoming.faviconUrl === 'string'
+          ? incoming.faviconUrl.trim() || undefined
+          : state.settings.faviconUrl,
+      tagline:
+        typeof incoming.tagline === 'string'
+          ? incoming.tagline.trim() || undefined
+          : state.settings.tagline,
+      taglineBn:
+        typeof incoming.taglineBn === 'string'
+          ? incoming.taglineBn.trim() || undefined
+          : state.settings.taglineBn,
+      announcementTextBn:
+        typeof incoming.announcementTextBn === 'string'
+          ? incoming.announcementTextBn.trim() || undefined
+          : state.settings.announcementTextBn,
+      themeSettings: nextThemeSettings,
+      banners: nextBanners,
       deliveryZones: nextZones,
       insideDhakaFeeBdt: syncedLegacy.insideDhakaFeeBdt,
       outsideDhakaFeeBdt: syncedLegacy.outsideDhakaFeeBdt,
       heroHeadline: syncedHeadline,
+      heroHeadlineBn: syncedHeadlineBn,
       heroSubtitle: syncedSubtitle,
+      heroSubtitleBn: syncedSubtitleBn,
       onlinePaymentEnabled: syncedOnlinePaymentEnabled,
       paymentSettings: nextPaymentSettings,
       footerEnabled:
@@ -1480,18 +1806,30 @@ export function createCatalogService(repo: IServerStoreRepository) {
           ? incoming.footerEnabled
           : state.settings.footerEnabled ?? true,
       homepageSections: sortedSections,
-      navigationItems:
-        incoming.navigationItems && incoming.navigationItems.length > 0
-          ? [...incoming.navigationItems].sort((a, b) => a.sortOrder - b.sortOrder)
-          : state.settings.navigationItems,
+      navigationItems: nextNavigationItems,
       wishlistEnabled:
         typeof incoming.wishlistEnabled === 'boolean'
           ? incoming.wishlistEnabled
           : state.settings.wishlistEnabled,
+      staticPages: nextStaticPages,
+      notificationSettings:
+        incoming.notificationSettings ?? state.settings.notificationSettings,
+      languageSettings: nextLanguageSettings,
       adminPasscode: '',
     };
-    repo.write({ ...state, settings: updated });
-    return sanitizeSettings(updated);
+    const nextState = { ...state, settings: updated };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'settings',
+      action: 'SETTINGS_UPDATED',
+      entityType: 'store_settings',
+      summary: `Updated store configuration, theme, branding, banners, navigation, or CMS pages.`,
+    });
+    repo.write(nextState);
+    return { ok: true, settings: sanitizeSettings(updated) };
   };
 
   const submitProductReview = (
@@ -1504,7 +1842,11 @@ export function createCatalogService(repo: IServerStoreRepository) {
       comment: string;
       skinType?: string;
       orderId?: string;
-    }
+      customerPhone?: string;
+      customerId?: string;
+      images?: string[];
+    },
+    clientKey = 'public'
   ): { ok: true; review: ProductReview } | { ok: false; status: number; error: string } => {
     const state = repo.read();
     const product = state.products.find((p) => p.id === productId);
@@ -1512,31 +1854,100 @@ export function createCatalogService(repo: IServerStoreRepository) {
       return { ok: false, status: 404, error: 'Product not found or not available for review.' };
     }
 
-    const orderMatch =
-      input.orderId && input.orderId.trim()
-        ? state.orders.some(
-            (o) =>
-              o.id.toLowerCase() === input.orderId!.trim().toLowerCase() &&
-              o.status !== 'Cancelled' &&
-              o.items.some((item) => item.productId === productId)
-          )
-        : false;
+    // Rate limiting: max 4 review submissions per minute per clientKey
+    const nowMs = Date.now();
+    const recentTimestamps = (reviewRateMap.get(clientKey) ?? []).filter(
+      (ts) => nowMs - ts < 60_000
+    );
+    if (recentTimestamps.length >= 4) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many review submissions. Please wait a minute before posting again.',
+      };
+    }
+
+    // Basic spam / link-injection protection
+    const combinedText = `${input.title ?? ''} ${input.comment}`;
+    if (/(https?:\/\/|www\.|<script|href=)/i.test(combinedText)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Reviews cannot contain external links or HTML markup.',
+      };
+    }
+
+    const cleanName = input.authorName.trim();
+    const cleanComment = input.comment.trim();
+
+    // Duplicate prevention for same product
+    const duplicate = (state.reviews ?? []).some((r) => {
+      if (r.productId !== productId) return false;
+      if (input.customerId && r.customerId && r.customerId === input.customerId) {
+        return true;
+      }
+      const sameAuthor = r.authorName.trim().toLowerCase() === cleanName.toLowerCase();
+      const sameText = r.comment.trim().toLowerCase() === cleanComment.toLowerCase();
+      if (sameAuthor && sameText) return true;
+      return false;
+    });
+    if (duplicate) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'You have already submitted a review for this product.',
+      };
+    }
+
+    // Genuine verified purchase check
+    let verifiedPurchase = false;
+    const normPhone = input.customerPhone ? normalizeBangladeshPhone(input.customerPhone) : '';
+    const eligibleOrders = state.orders.filter(
+      (o) =>
+        o.status !== 'Cancelled' &&
+        o.status !== 'Refunded' &&
+        o.items.some((item) => item.productId === productId)
+    );
+
+    if (input.orderId && input.orderId.trim()) {
+      const targetOrder = eligibleOrders.find(
+        (o) => o.id.toLowerCase() === input.orderId!.trim().toLowerCase()
+      );
+      if (targetOrder) {
+        if (!normPhone || normalizeBangladeshPhone(targetOrder.customer.phone) === normPhone) {
+          verifiedPurchase = true;
+        }
+      }
+    } else if (input.customerId || normPhone) {
+      verifiedPurchase = eligibleOrders.some(
+        (o) =>
+          (input.customerId && o.customerId === input.customerId) ||
+          (normPhone && normalizeBangladeshPhone(o.customer.phone) === normPhone)
+      );
+    }
+
+    const sanitizedImages = Array.isArray(input.images)
+      ? input.images.map((u) => u.trim()).filter(Boolean).slice(0, 4)
+      : undefined;
 
     const created: ProductReview = {
       id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       productId,
-      authorName: input.authorName.trim(),
+      customerId: input.customerId?.trim() || undefined,
+      authorName: cleanName,
       location: input.location?.trim() || undefined,
       rating: Math.max(1, Math.min(5, Math.round(input.rating))),
       title: input.title?.trim() || undefined,
-      comment: input.comment.trim(),
+      comment: cleanComment,
       skinType: input.skinType?.trim() || undefined,
-      verifiedPurchase: orderMatch,
+      images: sanitizedImages && sanitizedImages.length > 0 ? sanitizedImages : undefined,
+      verifiedPurchase,
       featuredOnHome: false,
       active: true,
       createdAt: new Date().toISOString(),
     };
 
+    reviewRateMap.set(clientKey, [...recentTimestamps, nowMs]);
     const nextReviews = [created, ...(state.reviews ?? [])];
     repo.write({ ...state, reviews: nextReviews });
     return { ok: true, review: created };
@@ -1544,7 +1955,8 @@ export function createCatalogService(repo: IServerStoreRepository) {
 
   const moderateReview = (
     reviewId: string,
-    patch: { active?: boolean; featuredOnHome?: boolean }
+    patch: { active?: boolean; featuredOnHome?: boolean },
+    actor?: AdminActor
   ): { ok: true; review: ProductReview } | { ok: false; status: number; error: string } => {
     const state = repo.read();
     const existing = (state.reviews ?? []).find((r) => r.id === reviewId);
@@ -1560,36 +1972,97 @@ export function createCatalogService(repo: IServerStoreRepository) {
           : existing.featuredOnHome,
     };
     const nextReviews = (state.reviews ?? []).map((r) => (r.id === reviewId ? updated : r));
-    repo.write({ ...state, reviews: nextReviews });
+    const nextState = { ...state, reviews: nextReviews };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'reviews',
+      action: 'REVIEW_MODERATED',
+      entityType: 'product_review',
+      entityId: reviewId,
+      summary: `Moderated review by ${existing.authorName} (visible=${updated.active}, featured=${Boolean(updated.featuredOnHome)}).`,
+    });
+    repo.write(nextState);
     return { ok: true, review: updated };
   };
 
-  const deleteReview = (reviewId: string): boolean => {
+  const deleteReview = (reviewId: string, actor?: AdminActor): boolean => {
     const state = repo.read();
     const existing = state.reviews ?? [];
+    const target = existing.find((r) => r.id === reviewId);
     const next = existing.filter((r) => r.id !== reviewId);
     if (next.length === existing.length) return false;
-    repo.write({ ...state, reviews: next });
+    const nextState = { ...state, reviews: next };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'reviews',
+      action: 'REVIEW_DELETED',
+      entityType: 'product_review',
+      entityId: reviewId,
+      summary: `Removed review by ${target?.authorName ?? reviewId}.`,
+    });
+    repo.write(nextState);
     return true;
   };
 
-  const signInCustomer = (phone: string): CustomerAccount | null => {
+  const signInCustomer = (
+    phone: string,
+    password?: string
+  ):
+    | { ok: true; customer: CustomerAccount }
+    | { ok: false; status: number; error: string } => {
     const state = repo.read();
     const norm = normalizeBangladeshPhone(phone);
-    return (
-      state.customers.find((c) => normalizeBangladeshPhone(c.phone) === norm) ?? null
+    const customer = state.customers.find(
+      (c) => normalizeBangladeshPhone(c.phone) === norm
     );
+    if (!customer) {
+      return { ok: false, status: 404, error: 'No account found for that mobile number.' };
+    }
+    const status = customer.accountStatus ?? 'active';
+    if (status === 'suspended') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'This customer account is currently suspended. Contact Juniha Care support.',
+      };
+    }
+    if (status === 'deactivated') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'This customer account has been deactivated.',
+      };
+    }
+    if (customer.passwordHash) {
+      if (!password || !verifyPasscodeHash(password, customer.passwordHash)) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Incorrect password for this customer account.',
+        };
+      }
+    }
+    return { ok: true, customer: sanitizeCustomerForClient(customer) };
   };
 
   const registerCustomer = (input: {
     fullName: string;
     phone: string;
     email?: string;
+    password?: string;
     savedZone: CustomerAccount['savedZone'];
     savedDistrict?: string;
     savedArea: string;
     savedAddress: string;
-  }): CustomerAccount => {
+  }):
+    | { ok: true; customer: CustomerAccount }
+    | { ok: false; status: number; error: string } => {
     const state = repo.read();
     const norm = normalizeBangladeshPhone(input.phone);
     const cleanDistrict =
@@ -1612,6 +2085,23 @@ export function createCatalogService(repo: IServerStoreRepository) {
     });
 
     if (existing) {
+      if (existing.accountStatus && existing.accountStatus !== 'active') {
+        return {
+          ok: false,
+          status: 403,
+          error: 'This phone number belongs to a restricted account.',
+        };
+      }
+      if (existing.passwordHash) {
+        if (!input.password || !verifyPasscodeHash(input.password, existing.passwordHash)) {
+          return {
+            ok: false,
+            status: 409,
+            error: 'An account with this mobile number already exists. Please sign in or reset your password.',
+          };
+        }
+      }
+
       const prevAddrs = Array.isArray(existing.addresses) ? existing.addresses : [];
       const hasSame = prevAddrs.some(
         (a) => a.streetAddress.trim().toLowerCase() === input.savedAddress.trim().toLowerCase()
@@ -1622,37 +2112,238 @@ export function createCatalogService(repo: IServerStoreRepository) {
             buildDefaultEntry(),
             ...prevAddrs.map((a) => ({ ...a, isDefault: false })),
           ];
-      const updated: CustomerAccount = {
+      const updated: CustomerServerRecord = {
         ...existing,
         fullName: input.fullName.trim(),
         email: input.email?.trim() || existing.email,
+        passwordHash: existing.passwordHash
+          ? existing.passwordHash
+          : input.password
+          ? hashPasscode(input.password)
+          : undefined,
         savedZone: input.savedZone,
         savedDistrict: cleanDistrict,
         savedArea: input.savedArea.trim(),
         savedAddress: input.savedAddress.trim(),
         addresses: nextAddrs,
+        accountStatus: existing.accountStatus ?? 'active',
       };
       repo.write({
         ...state,
         customers: state.customers.map((c) => (c.id === existing.id ? updated : c)),
       });
-      return updated;
+      return { ok: true, customer: sanitizeCustomerForClient(updated) };
     }
 
-    const created: CustomerAccount = {
+    const created: CustomerServerRecord = {
       id: `cust-${Date.now()}`,
       fullName: input.fullName.trim(),
       phone: norm,
       email: input.email?.trim() || undefined,
+      passwordHash: input.password ? hashPasscode(input.password) : undefined,
       savedZone: input.savedZone,
       savedDistrict: cleanDistrict,
       savedArea: input.savedArea.trim(),
       savedAddress: input.savedAddress.trim(),
       addresses: [buildDefaultEntry()],
+      accountStatus: 'active',
       createdAt: new Date().toISOString(),
     };
     repo.write({ ...state, customers: [created, ...state.customers] });
-    return created;
+    return { ok: true, customer: sanitizeCustomerForClient(created) };
+  };
+
+  const updateCustomerProfile = (
+    customerId: string,
+    input: {
+      customerPhone?: string;
+      fullName: string;
+      email?: string;
+      phone?: string;
+      currentPassword?: string;
+      newPassword?: string;
+    }
+  ):
+    | { ok: true; customer: CustomerAccount }
+    | { ok: false; status: number; error: string } => {
+    const state = repo.read();
+    const customer = state.customers.find((c) => c.id === customerId);
+    if (!customer) {
+      return { ok: false, status: 404, error: 'Customer account not found.' };
+    }
+    if (
+      input.customerPhone &&
+      normalizeBangladeshPhone(customer.phone) !== normalizeBangladeshPhone(input.customerPhone)
+    ) {
+      return { ok: false, status: 403, error: 'Customer verification failed for this account.' };
+    }
+
+    let nextPhone = customer.phone;
+    if (input.phone) {
+      const candidate = normalizeBangladeshPhone(input.phone);
+      const conflict = state.customers.find(
+        (c) => c.id !== customerId && normalizeBangladeshPhone(c.phone) === candidate
+      );
+      if (conflict) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'Another account already uses this mobile number.',
+        };
+      }
+      nextPhone = candidate;
+    }
+
+    let nextPasswordHash = customer.passwordHash;
+    if (input.newPassword) {
+      if (customer.passwordHash) {
+        if (
+          !input.currentPassword ||
+          !verifyPasscodeHash(input.currentPassword, customer.passwordHash)
+        ) {
+          return {
+            ok: false,
+            status: 401,
+            error: 'Current password is incorrect.',
+          };
+        }
+      }
+      nextPasswordHash = hashPasscode(input.newPassword);
+    }
+
+    const updated: CustomerServerRecord = {
+      ...customer,
+      fullName: input.fullName.trim(),
+      email: input.email?.trim() || undefined,
+      phone: nextPhone,
+      passwordHash: nextPasswordHash,
+    };
+
+    repo.write({
+      ...state,
+      customers: state.customers.map((c) => (c.id === customerId ? updated : c)),
+    });
+    return { ok: true, customer: sanitizeCustomerForClient(updated) };
+  };
+
+  const requestCustomerPasswordReset = (
+    phone: string
+  ):
+    | { ok: true; message: string; resetCodePreview?: string }
+    | { ok: false; status: number; error: string } => {
+    const state = repo.read();
+    const norm = normalizeBangladeshPhone(phone);
+    const customer = state.customers.find(
+      (c) => normalizeBangladeshPhone(c.phone) === norm
+    );
+    if (!customer) {
+      return { ok: false, status: 404, error: 'No customer account found for this phone number.' };
+    }
+    if (customer.accountStatus && customer.accountStatus !== 'active') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Restricted accounts cannot reset password online.',
+      };
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+    const updated: CustomerServerRecord = {
+      ...customer,
+      resetCodeHash: codeHash,
+      resetExpiresAt: expiresAt,
+    };
+    repo.write({
+      ...state,
+      customers: state.customers.map((c) => (c.id === customer.id ? updated : c)),
+    });
+
+    return {
+      ok: true,
+      message: 'A 6-digit password reset code has been generated (valid for 15 minutes).',
+      resetCodePreview: process.env.NODE_ENV === 'production' ? undefined : code,
+    };
+  };
+
+  const confirmCustomerPasswordReset = (
+    phone: string,
+    code: string,
+    newPassword: string
+  ): { ok: true; customer: CustomerAccount } | { ok: false; status: number; error: string } => {
+    const state = repo.read();
+    const norm = normalizeBangladeshPhone(phone);
+    const customer = state.customers.find(
+      (c) => normalizeBangladeshPhone(c.phone) === norm
+    );
+    if (!customer || !customer.resetCodeHash || !customer.resetExpiresAt) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'No active password reset request found for this mobile number.',
+      };
+    }
+    if (Date.parse(customer.resetExpiresAt) < Date.now()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Verification code has expired. Please request a new code.',
+      };
+    }
+
+    const providedHash = crypto.createHash('sha256').update(code.trim()).digest('hex');
+    const a = Buffer.from(providedHash, 'utf8');
+    const b = Buffer.from(customer.resetCodeHash, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, status: 401, error: 'Invalid verification code.' };
+    }
+
+    const updated: CustomerServerRecord = {
+      ...customer,
+      passwordHash: hashPasscode(newPassword),
+      resetCodeHash: undefined,
+      resetExpiresAt: undefined,
+    };
+    repo.write({
+      ...state,
+      customers: state.customers.map((c) => (c.id === customer.id ? updated : c)),
+    });
+    return { ok: true, customer: sanitizeCustomerForClient(updated) };
+  };
+
+  const updateCustomerAccountStatus = (
+    customerId: string,
+    accountStatus: CustomerAccountStatus,
+    actor?: AdminActor
+  ): { ok: true; customer: CustomerAccount } | { ok: false; status: number; error: string } => {
+    const state = repo.read();
+    const customer = state.customers.find((c) => c.id === customerId);
+    if (!customer) {
+      return { ok: false, status: 404, error: 'Customer account not found.' };
+    }
+    const updated: CustomerServerRecord = {
+      ...customer,
+      accountStatus,
+    };
+    const nextState = {
+      ...state,
+      customers: state.customers.map((c) => (c.id === customerId ? updated : c)),
+    };
+    appendAuditLogInState(nextState, {
+      actorId: actor?.id,
+      actorName: actor?.name,
+      actorEmail: actor?.email,
+      actorRole: actor?.role,
+      category: 'customers',
+      action: 'CUSTOMER_STATUS_UPDATED',
+      entityType: 'customer_account',
+      entityId: customerId,
+      summary: `Set account status for ${customer.fullName} (${customer.phone}) to "${accountStatus}".`,
+    });
+    repo.write(nextState);
+    return { ok: true, customer: sanitizeCustomerForClient(updated) };
   };
 
   const upsertCustomerAddress = (
@@ -1697,7 +2388,7 @@ export function createCatalogService(repo: IServerStoreRepository) {
     }));
 
     const defaultEntry = updatedList.find((a) => a.isDefault) ?? updatedList[0];
-    const updatedCustomer: CustomerAccount = {
+    const updatedCustomer: CustomerServerRecord = {
       ...customer,
       savedZone: defaultEntry?.deliveryZone ?? customer.savedZone,
       savedDistrict: defaultEntry?.district ?? customer.savedDistrict,
@@ -1710,7 +2401,7 @@ export function createCatalogService(repo: IServerStoreRepository) {
       ...state,
       customers: state.customers.map((c) => (c.id === customerId ? updatedCustomer : c)),
     });
-    return { ok: true, customer: updatedCustomer };
+    return { ok: true, customer: sanitizeCustomerForClient(updatedCustomer) };
   };
 
   const deleteCustomerAddress = (
@@ -1739,7 +2430,7 @@ export function createCatalogService(repo: IServerStoreRepository) {
         : remaining;
     const defaultEntry = normalizedRemaining.find((a) => a.isDefault) ?? normalizedRemaining[0];
 
-    const updatedCustomer: CustomerAccount = {
+    const updatedCustomer: CustomerServerRecord = {
       ...customer,
       savedZone: defaultEntry?.deliveryZone ?? customer.savedZone,
       savedDistrict: defaultEntry?.district ?? customer.savedDistrict,
@@ -1752,7 +2443,7 @@ export function createCatalogService(repo: IServerStoreRepository) {
       ...state,
       customers: state.customers.map((c) => (c.id === customerId ? updatedCustomer : c)),
     });
-    return { ok: true, customer: updatedCustomer };
+    return { ok: true, customer: sanitizeCustomerForClient(updatedCustomer) };
   };
 
   const getOrdersForCustomer = (customer: CustomerAccount) => {
@@ -1801,6 +2492,10 @@ export function createCatalogService(repo: IServerStoreRepository) {
     deleteReview,
     signInCustomer,
     registerCustomer,
+    updateCustomerProfile,
+    requestCustomerPasswordReset,
+    confirmCustomerPasswordReset,
+    updateCustomerAccountStatus,
     upsertCustomerAddress,
     deleteCustomerAddress,
     getOrdersForCustomer,

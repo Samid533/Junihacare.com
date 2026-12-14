@@ -1,10 +1,17 @@
 import type {
+  AdminPermissionKey,
+  AdminReportsResponse,
+  AdminRole,
+  AdminUserPublic,
+  AuditCategory,
+  AuditLogEntry,
   BrandRecord,
   CartItem,
   CartValidationResult,
   CategoryRecord,
   ComboOffer,
   CustomerAccount,
+  CustomerAccountStatus,
   CustomerAddress,
   DeliveryZone,
   InventoryBatch,
@@ -141,13 +148,14 @@ export interface AdminStatusResponse {
   envManaged: boolean;
 }
 
-export interface SalesReportsResponse {
-  totalOrders: number;
-  validOrdersCount: number;
-  revenueBdt: number;
-  averageOrderValueBdt: number;
-  totalInventoryUnits: number;
-  totalInventoryValueBdt: number;
+export type SalesReportsResponse = AdminReportsResponse;
+
+export interface AuditLogsPageResponse {
+  items: AuditLogEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
 }
 
 export interface MediaPresignResponse {
@@ -199,6 +207,9 @@ export const apiClient = {
       comment: string;
       skinType?: string;
       orderId?: string;
+      customerPhone?: string;
+      customerId?: string;
+      images?: string[];
     }
   ): Promise<{ review: ProductReview }> {
     return requestJson<{ review: ProductReview }>(
@@ -238,6 +249,8 @@ export const apiClient = {
     items: CartItem[];
     promoCode?: string;
     deliveryZone?: string;
+    customerPhone?: string;
+    customerId?: string;
   }): Promise<{ validation: CartValidationResult }> {
     return requestJson<{ validation: CartValidationResult }>('/api/v1/cart/validate', {
       method: 'POST',
@@ -362,24 +375,79 @@ export const apiClient = {
     });
   },
 
-  signInCustomer(phone: string): Promise<{ customer: CustomerAccount; orders: Order[] }> {
-    return requestJson<{ customer: CustomerAccount; orders: Order[] }>('/api/v1/customers/signin', {
-      method: 'POST',
-      body: JSON.stringify({ phone }),
-    });
+  signInCustomer(
+    phone: string,
+    password?: string
+  ): Promise<{ customer: CustomerAccount; orders: Order[]; token?: string }> {
+    return requestJson<{ customer: CustomerAccount; orders: Order[]; token?: string }>(
+      '/api/v1/customers/signin',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone, password }),
+      }
+    );
   },
 
   registerCustomer(payload: {
     fullName: string;
     phone: string;
     email?: string;
+    password?: string;
     savedZone: DeliveryZone;
     savedDistrict?: string;
     savedArea: string;
     savedAddress: string;
-  }): Promise<{ customer: CustomerAccount; orders: Order[] }> {
-    return requestJson<{ customer: CustomerAccount; orders: Order[] }>(
+  }): Promise<{ customer: CustomerAccount; orders: Order[]; token?: string }> {
+    return requestJson<{ customer: CustomerAccount; orders: Order[]; token?: string }>(
       '/api/v1/customers/register',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  updateCustomerProfile(
+    customerId: string,
+    payload: {
+      customerPhone?: string;
+      fullName: string;
+      email?: string;
+      phone?: string;
+      currentPassword?: string;
+      newPassword?: string;
+    },
+    customerToken?: string | null
+  ): Promise<{ customer: CustomerAccount }> {
+    return requestJson<{ customer: CustomerAccount }>(
+      `/api/v1/customers/${encodeURIComponent(customerId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+      customerToken
+    );
+  },
+
+  requestPasswordReset(
+    phone: string
+  ): Promise<{ ok: boolean; message: string; resetCodePreview?: string }> {
+    return requestJson<{ ok: boolean; message: string; resetCodePreview?: string }>(
+      '/api/v1/customers/password-reset/request',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      }
+    );
+  },
+
+  confirmPasswordReset(payload: {
+    phone: string;
+    code: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; customer: CustomerAccount; orders: Order[]; token?: string }> {
+    return requestJson<{ ok: boolean; customer: CustomerAccount; orders: Order[]; token?: string }>(
+      '/api/v1/customers/password-reset/confirm',
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -436,26 +504,54 @@ export const apiClient = {
     return requestJson<AdminStatusResponse>('/api/v1/admin/status');
   },
 
-  bootstrapAdmin(passcode: string): Promise<{ token: string }> {
-    return requestJson<{ token: string }>('/api/v1/admin/bootstrap', {
+  bootstrapAdmin(passcode: string): Promise<{
+    token: string;
+    user?: AdminUserPublic;
+    permissions?: AdminPermissionKey[];
+  }> {
+    return requestJson('/api/v1/admin/bootstrap', {
       method: 'POST',
       body: JSON.stringify({ passcode }),
     });
   },
 
-  loginAdmin(passcode: string): Promise<{ token: string }> {
-    return requestJson<{ token: string }>('/api/v1/admin/login', {
+  loginAdmin(passcode: string): Promise<{
+    token: string;
+    user?: AdminUserPublic;
+    permissions?: AdminPermissionKey[];
+  }> {
+    return requestJson('/api/v1/admin/login', {
       method: 'POST',
       body: JSON.stringify({ passcode }),
     });
+  },
+
+  loginAdminWithEmail(
+    email: string,
+    password: string
+  ): Promise<{
+    token: string;
+    user: AdminUserPublic;
+    permissions: AdminPermissionKey[];
+  }> {
+    return requestJson('/api/v1/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  },
+
+  fetchAdminMe(
+    token: string
+  ): Promise<{ user: AdminUserPublic; permissions: AdminPermissionKey[] }> {
+    return requestJson('/api/v1/admin/me', {}, token);
   },
 
   fetchAdminStore(token: string): Promise<AdminStoreResponse> {
     return requestJson<AdminStoreResponse>('/api/v1/admin/store', {}, token);
   },
 
-  fetchAdminReports(token: string): Promise<SalesReportsResponse> {
-    return requestJson<SalesReportsResponse>('/api/v1/admin/reports', {}, token);
+  fetchAdminReports(token: string): Promise<AdminReportsResponse> {
+    return requestJson<AdminReportsResponse>('/api/v1/admin/reports', {}, token);
   },
 
   upsertProduct(token: string, product: Product): Promise<{ product: Product }> {
@@ -889,13 +985,96 @@ export const apiClient = {
     );
   },
 
+  updateCustomerAccountStatus(
+    token: string,
+    customerId: string,
+    accountStatus: CustomerAccountStatus
+  ): Promise<{ customer: CustomerAccount }> {
+    return requestJson<{ customer: CustomerAccount }>(
+      `/api/v1/admin/customers/${encodeURIComponent(customerId)}/status`,
+      { method: 'PATCH', body: JSON.stringify({ accountStatus }) },
+      token
+    );
+  },
+
+  fetchAdminUsers(token: string): Promise<{
+    users: AdminUserPublic[];
+    rolePermissions: Record<AdminRole, AdminPermissionKey[]>;
+  }> {
+    return requestJson('/api/v1/admin/users', {}, token);
+  },
+
+  saveAdminUser(
+    token: string,
+    payload: {
+      id?: string;
+      name: string;
+      email: string;
+      role: AdminRole;
+      active: boolean;
+      password?: string;
+      customPermissions?: AdminPermissionKey[];
+    }
+  ): Promise<{ user: AdminUserPublic }> {
+    return requestJson(
+      '/api/v1/admin/users',
+      { method: 'PUT', body: JSON.stringify(payload) },
+      token
+    );
+  },
+
+  deleteAdminUser(token: string, userId: string): Promise<{ ok: boolean }> {
+    return requestJson(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+      token
+    );
+  },
+
+  updateRolePermissions(
+    token: string,
+    rolePermissions: Partial<Record<AdminRole, AdminPermissionKey[]>>
+  ): Promise<{ ok: boolean; rolePermissions: Record<AdminRole, AdminPermissionKey[]> }> {
+    return requestJson(
+      '/api/v1/admin/roles/permissions',
+      { method: 'PATCH', body: JSON.stringify({ rolePermissions }) },
+      token
+    );
+  },
+
+  fetchAuditLogs(
+    token: string,
+    params?: {
+      category?: AuditCategory | 'all';
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<AuditLogsPageResponse> {
+    const query = new URLSearchParams();
+    if (params?.category && params.category !== 'all') query.set('category', params.category);
+    if (params?.search) query.set('search', params.search);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return requestJson<AuditLogsPageResponse>(`/api/v1/admin/audit-logs${suffix}`, {}, token);
+  },
+
   presignMedia(
     token: string,
     meta: {
       fileName: string;
       contentType: 'image/jpeg' | 'image/png' | 'image/webp';
       sizeBytes: number;
-      folder?: 'products' | 'categories' | 'brands' | 'skin-types' | 'skin-concerns' | 'banners';
+      folder?:
+        | 'products'
+        | 'categories'
+        | 'brands'
+        | 'skin-types'
+        | 'skin-concerns'
+        | 'banners'
+        | 'branding'
+        | 'pages';
     }
   ): Promise<MediaPresignResponse> {
     return requestJson<MediaPresignResponse>(

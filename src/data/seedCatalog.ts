@@ -17,21 +17,22 @@ import {
 import { DEFAULT_DELIVERY_ZONES } from '../utils/deliveryHelpers';
 import { buildSeedInventoryData } from '../utils/inventoryHelpers';
 import { DEFAULT_PAYMENT_SETTINGS } from '../utils/paymentHelpers';
+import { DEFAULT_THEME_COLORS } from '../utils/websiteHelpers';
 
 export const HERO_IMAGE_PATH = '/src/assets/images/hero_juniha_editorial_1796322592484.jpg';
 
 export const DEFAULT_NAVIGATION_ITEMS: NavigationItemConfig[] = [
-  { id: 'nav-home', target: 'home', label: 'Home', labelBn: 'হোম', enabled: true, pinnedInTopBar: true, sortOrder: 1 },
-  { id: 'nav-shop', target: 'shop', label: 'Shop All', labelBn: 'সব পণ্য', enabled: true, pinnedInTopBar: true, sortOrder: 2 },
-  { id: 'nav-categories', target: 'categories', label: 'Categories', labelBn: 'ক্যাটাগরি', enabled: true, pinnedInTopBar: true, sortOrder: 3 },
-  { id: 'nav-skin-types', target: 'skin-types', label: 'Shop by Skin Type', labelBn: 'ত্বকের ধরন', enabled: true, pinnedInTopBar: false, sortOrder: 4 },
-  { id: 'nav-skin-concerns', target: 'skin-concerns', label: 'Shop by Skin Concern', labelBn: 'ত্বকের সমাধান', enabled: true, pinnedInTopBar: false, sortOrder: 5 },
-  { id: 'nav-brands', target: 'brands', label: 'Brands', labelBn: 'ব্র্যান্ডস', enabled: true, pinnedInTopBar: true, sortOrder: 6 },
-  { id: 'nav-combos', target: 'combos', label: 'Combo Offers', labelBn: 'কম্বো অফার', enabled: true, pinnedInTopBar: false, sortOrder: 7 },
-  { id: 'nav-new-arrivals', target: 'new-arrivals', label: 'New Arrivals', labelBn: 'নতুন পণ্য', enabled: true, pinnedInTopBar: false, sortOrder: 8 },
-  { id: 'nav-best-sellers', target: 'best-sellers', label: 'Best Sellers', labelBn: 'বেস্ট সেলার', enabled: true, pinnedInTopBar: false, sortOrder: 9 },
-  { id: 'nav-about', target: 'about', label: 'About Us', labelBn: 'আমাদের সম্পর্কে', enabled: true, pinnedInTopBar: false, sortOrder: 10 },
-  { id: 'nav-contact', target: 'contact', label: 'Contact Us', labelBn: 'যোগাযোগ', enabled: true, pinnedInTopBar: false, sortOrder: 11 },
+  { id: 'nav-home', parentId: null, target: 'home', label: 'Home', labelBn: 'হোম', enabled: true, pinnedInTopBar: true, sortOrder: 1 },
+  { id: 'nav-shop', parentId: null, target: 'shop', label: 'Shop All', labelBn: 'সব পণ্য', enabled: true, pinnedInTopBar: true, sortOrder: 2 },
+  { id: 'nav-categories', parentId: null, target: 'categories', label: 'Categories', labelBn: 'ক্যাটাগরি', enabled: true, pinnedInTopBar: true, sortOrder: 3 },
+  { id: 'nav-skin-types', parentId: 'nav-categories', target: 'skin-types', label: 'Shop by Skin Type', labelBn: 'ত্বকের ধরন', enabled: true, pinnedInTopBar: false, sortOrder: 4 },
+  { id: 'nav-skin-concerns', parentId: 'nav-categories', target: 'skin-concerns', label: 'Shop by Skin Concern', labelBn: 'ত্বকের সমাধান', enabled: true, pinnedInTopBar: false, sortOrder: 5 },
+  { id: 'nav-brands', parentId: null, target: 'brands', label: 'Brands', labelBn: 'ব্র্যান্ডস', enabled: true, pinnedInTopBar: true, sortOrder: 6 },
+  { id: 'nav-combos', parentId: null, target: 'combos', label: 'Combo Offers', labelBn: 'কম্বো অফার', enabled: true, pinnedInTopBar: false, sortOrder: 7 },
+  { id: 'nav-new-arrivals', parentId: 'nav-shop', target: 'new-arrivals', label: 'New Arrivals', labelBn: 'নতুন পণ্য', enabled: true, pinnedInTopBar: false, sortOrder: 8 },
+  { id: 'nav-best-sellers', parentId: 'nav-shop', target: 'best-sellers', label: 'Best Sellers', labelBn: 'বেস্ট সেলার', enabled: true, pinnedInTopBar: false, sortOrder: 9 },
+  { id: 'nav-about', parentId: null, target: 'about', label: 'About Us', labelBn: 'আমাদের সম্পর্কে', enabled: true, pinnedInTopBar: false, sortOrder: 10 },
+  { id: 'nav-contact', parentId: null, target: 'contact', label: 'Contact Us', labelBn: 'যোগাযোগ', enabled: true, pinnedInTopBar: false, sortOrder: 11 },
 ];
 
 export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
@@ -45,6 +46,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Search by product name, ingredient, skin type, or brand',
     subtitleBn: 'পণ্য, উপাদান, ত্বকের ধরন বা ব্র্যান্ড লিখে খুঁজুন',
     ctaLabel: 'Search',
+    ctaLabelBn: 'খুঁজুন',
     ctaTarget: 'search',
   },
   {
@@ -59,6 +61,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitleBn:
       'কোরিয়ান ও আন্তর্জাতিক খাঁটি স্কিনকেয়ার এবং কসমেটিকস—ব্যাচ-কোড যাচাইকৃত ও বাংলাদেশের আবহাওয়ার উপযোগী।',
     ctaLabel: 'Find Your Beauty Essentials',
+    ctaLabelBn: 'আপনার পছন্দের পণ্য দেখুন',
     ctaTarget: 'shop',
     bannerImageUrl: HERO_IMAGE_PATH,
   },
@@ -72,6 +75,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Explore authentic skincare steps, UV shields, and lip & vanity staples.',
     subtitleBn: 'ত্বকের যত্নের প্রতিটি ধাপ ও প্রসাধনী সহজেই খুঁজে নিন।',
     ctaLabel: 'All Categories',
+    ctaLabelBn: 'সব ক্যাটাগরি',
     ctaTarget: 'categories',
     featuredIds: ['cat-serum', 'cat-sunscreen', 'cat-moisturizer', 'cat-cleanser', 'cat-toner', 'cat-lip-care'],
     maxItems: 6,
@@ -86,6 +90,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Direct batch-verified imports from Seoul, Paris, and New York.',
     subtitleBn: 'সিউল, প্যারিস ও নিউ ইয়র্কের আসল ব্র্যান্ডসমূহ।',
     ctaLabel: 'Brand Directory',
+    ctaLabelBn: 'সব ব্র্যান্ড দেখুন',
     ctaTarget: 'brands',
     featuredIds: [
       'br-cosrx',
@@ -109,6 +114,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Most reordered serums, daily sunscreens, and hydrating essentials.',
     subtitleBn: 'ঢাকা ও সারাদেশের ক্রেতাদের সবচেয়ে পছন্দের পণ্যসমূহ।',
     ctaLabel: 'View Best Sellers',
+    ctaLabelBn: 'বেস্ট সেলার দেখুন',
     ctaTarget: 'best-sellers',
     featuredIds: [
       'prod-rose-niacinamide-serum',
@@ -128,6 +134,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Newly air-freighted K-beauty formulations and seasonal launches.',
     subtitleBn: 'নতুন আমদানিকৃত কোরিয়ান ও গ্লোবাল স্কিনকেয়ার।',
     ctaLabel: 'View New Arrivals',
+    ctaLabelBn: 'নতুন পণ্য দেখুন',
     ctaTarget: 'new-arrivals',
     featuredIds: [
       'prod-purito-oat-gel',
@@ -147,6 +154,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Pair complementary daily essentials at a gentle bundle privilege.',
     subtitleBn: 'একসাথে দুটি মানানসই স্কিনকেয়ার পণ্য নিন বিশেষ সাশ্রয়ে।',
     ctaLabel: 'All Combo Offers',
+    ctaLabelBn: 'সব কম্বো অফার',
     ctaTarget: 'combos',
     maxItems: 4,
   },
@@ -160,6 +168,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Match textures and hydration weights to your skin profile.',
     subtitleBn: 'আপনার ত্বকের ধরন অনুযায়ী মানানসই ফর্মুলা খুঁজে নিন।',
     ctaLabel: 'All Skin Types',
+    ctaLabelBn: 'সব ত্বকের ধরন',
     ctaTarget: 'skin-types',
     maxItems: 6,
   },
@@ -173,6 +182,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Discover targeted routines for glow, barrier comfort, and balanced tone.',
     subtitleBn: 'উজ্জ্বলতা, ময়েশ্চার ব্যারিয়ার ও তেল নিয়ন্ত্রণের জন্য বাছাইকৃত পণ্য।',
     ctaLabel: 'All Skin Concerns',
+    ctaLabelBn: 'সব স্কিন কনসার্ন',
     ctaTarget: 'skin-concerns',
     maxItems: 8,
   },
@@ -188,6 +198,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitleBn:
       'আজই আপনার মর্নিং স্কিনকেয়ার রুটিন সাজান—ঢাকায় ২৪ ঘণ্টায় নিরাপদ প্যাকেজিংয়ে ডেলিভারি।',
     ctaLabel: 'Explore Combo Sets',
+    ctaLabelBn: 'কম্বো সেট দেখুন',
     ctaTarget: 'combos',
     bannerImageUrl: '/src/assets/images/product_rose_serum_1796322591617.jpg',
   },
@@ -203,6 +214,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitleBn:
       'আমাদের প্রতিটি পণ্য অনুমোদিত ডিস্ট্রিবিউটর থেকে সরাসরি সংগৃহীত এবং ঢাকার তাপমাত্রা-নিয়ন্ত্রিত স্টুডিওতে সংরক্ষিত।',
     ctaLabel: 'Our Authenticity Promise',
+    ctaLabelBn: 'আমাদের আসল পণ্যের নিশ্চয়তা',
     ctaTarget: 'about',
   },
   {
@@ -215,6 +227,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Verified feedback from women shopping Korean and global beauty every day.',
     subtitleBn: 'নিয়মিত ক্রেতাদের প্রকৃত অভিজ্ঞতা ও মতামত।',
     ctaLabel: 'Shop Customer Favorites',
+    ctaLabelBn: 'সেরা পণ্যসমূহ দেখুন',
     ctaTarget: 'best-sellers',
     maxItems: 3,
   },
@@ -228,6 +241,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Simple, climate-aware layering guides for humid days and gentle evening recovery.',
     subtitleBn: 'বাংলাদেশের আর্দ্র আবহাওয়ার উপযোগী সহজ স্কিনকেয়ার রুটিন।',
     ctaLabel: 'Open Skincare Guide',
+    ctaLabelBn: 'স্কিনকেয়ার গাইড পড়ুন',
     ctaTarget: 'skin-guide',
     maxItems: 3,
   },
@@ -241,6 +255,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     subtitle: 'Browse and filter the full storefront right from the homepage.',
     subtitleBn: 'হোমপেজ থেকেই ফিল্টার করে সব পণ্য দেখুন।',
     ctaLabel: 'Open Full Shop Page',
+    ctaLabelBn: 'সব পণ্য দেখুন',
     ctaTarget: 'shop',
     maxItems: 6,
   },
@@ -249,15 +264,59 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
 export const SEED_SETTINGS: StoreSettings = {
   storeName: 'Juniha Care',
   logoMark: 'JC',
+  logoUrl: '',
+  footerLogoUrl: '',
+  faviconUrl: '',
+  tagline: 'Authentic Global Beauty, Trusted Every Day',
+  taglineBn: 'খাঁটি গ্লোবাল স্কিনকেয়ার ও কসমেটিকস, প্রতিদিন আস্থার সাথে',
   announcementText:
     'Authentic Global Beauty, Trusted Every Day · Complimentary Bangladesh delivery over ৳3,500',
+  announcementTextBn:
+    'খাঁটি গ্লোবাল বিউটি ও স্কিনকেয়ার · ৳৩,৫০০+ অর্ডারে সারাদেশে ফ্রি ডেলিভারি',
   showAnnouncement: true,
   footerEnabled: true,
   heroHeadline: 'Your Skin Deserves the Best.',
+  heroHeadlineBn: 'আপনার ত্বক সেরা যত্নের দাবিদার।',
   heroSubtitle:
     'Find your beauty essentials among curated Korean skincare and global beauty favorites—batch-verified and thoughtfully selected for Bangladesh’s warm climate.',
+  heroSubtitleBn:
+    'কোরিয়ান ও আন্তর্জাতিক খাঁটি স্কিনকেয়ার এবং কসমেটিকস—ব্যাচ-কোড যাচাইকৃত ও বাংলাদেশের আবহাওয়ার উপযোগী।',
   accentPreset: 'rosewood',
   typographyPreset: 'editorial',
+  themeSettings: {
+    draft: { ...DEFAULT_THEME_COLORS },
+    published: { ...DEFAULT_THEME_COLORS },
+  },
+  banners: [
+    {
+      id: 'banner-hero-featured',
+      title: 'K-Beauty Hydration Edit',
+      titleBn: 'কোরিয়ান হাইড্রেশন কালেকশন',
+      subtitle: 'Fresh Seoul arrivals with verified batch codes and fast Dhaka dispatch.',
+      subtitleBn: 'ব্যাচ-যাচাইকৃত অরিজিনাল কোরিয়ান সিরাম ও সানস্ক্রিন।',
+      desktopImageUrl: HERO_IMAGE_PATH,
+      ctaText: 'Shop New Arrivals',
+      ctaTextBn: 'নতুন পণ্য দেখুন',
+      ctaUrl: 'new-arrivals',
+      position: 'hero',
+      active: true,
+      sortOrder: 1,
+    },
+    {
+      id: 'banner-shop-top',
+      title: 'Use Code GLOW10 for 10% Savings',
+      titleBn: 'GLOW10 কোডে পাচ্ছেন ১০% ছাড়',
+      subtitle: 'Enjoy ৳3,500+ complimentary nationwide shipping on authentic skincare rituals.',
+      subtitleBn: '৳৩,৫০০+ অর্ডারে ফ্রি ডেলিভারি ও সাশ্রয়ী কম্বো সেট।',
+      desktopImageUrl: '/src/assets/images/product_glow_sunscreen_1796322592919.jpg',
+      ctaText: 'Explore Combo Offers',
+      ctaTextBn: 'কম্বো অফার দেখুন',
+      ctaUrl: 'combos',
+      position: 'shop-top',
+      active: true,
+      sortOrder: 1,
+    },
+  ],
   homepageSections: DEFAULT_HOMEPAGE_SECTIONS,
   navigationItems: DEFAULT_NAVIGATION_ITEMS,
   wishlistEnabled: true,
@@ -278,6 +337,12 @@ export const SEED_SETTINGS: StoreSettings = {
     facebook: 'https://facebook.com/junihacare.bd',
     tiktok: 'https://tiktok.com/@junihacare',
     whatsapp: 'https://wa.me/8801711009482',
+    youtube: '',
+  },
+  languageSettings: {
+    banglaEnabled: true,
+    defaultLocale: 'en',
+    customTranslations: { en: {}, bn: {} },
   },
 };
 

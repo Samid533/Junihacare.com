@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import type { StockMovementType } from '../types/store';
 import { formatBdt, formatDateTime, formatShortDate } from '../utils/format';
@@ -51,7 +51,11 @@ function movementToneClass(type: StockMovementType, delta: number): string {
   return 'bg-[#F2F0F1] text-[#57243F] border-[#E9DCE2]';
 }
 
-export function AdminInventoryManager() {
+export function AdminInventoryManager({
+  initialSubTab,
+}: {
+  initialSubTab?: InventorySubTab;
+} = {}) {
   const {
     products,
     settings,
@@ -64,7 +68,13 @@ export function AdminInventoryManager() {
     updateLowStockThreshold,
   } = useStore();
 
-  const [subTab, setSubTab] = useState<InventorySubTab>('skus');
+  const [subTab, setSubTab] = useState<InventorySubTab>(initialSubTab ?? 'skus');
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [skuSearch, setSkuSearch] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | StockHealthStatus>('all');
   const [batchSearch, setBatchSearch] = useState('');

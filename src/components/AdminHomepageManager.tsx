@@ -496,10 +496,10 @@ export function AdminHomepageManager({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
                           <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
-                            CTA Button Label
+                            CTA Button Label (English)
                           </label>
                           <input
                             type="text"
@@ -512,6 +512,24 @@ export function AdminHomepageManager({
                             }
                             placeholder="e.g. Shop Now"
                             className="min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs text-[#57243F]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                            CTA Button Label (বাংলা)
+                          </label>
+                          <input
+                            type="text"
+                            value={sec.ctaLabelBn ?? ''}
+                            onChange={(e) =>
+                              updateSection(sec.id, (prev) => ({
+                                ...prev,
+                                ctaLabelBn: e.target.value,
+                              }))
+                            }
+                            placeholder="যেমন: এখনই কিনুন"
+                            className="font-bangla min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs text-[#57243F]"
                           />
                         </div>
 

@@ -7,7 +7,15 @@ export interface MediaPresignRequest {
   fileName: string;
   contentType: 'image/jpeg' | 'image/png' | 'image/webp';
   sizeBytes: number;
-  folder?: 'products' | 'categories' | 'brands' | 'skin-types' | 'skin-concerns' | 'banners';
+  folder?:
+    | 'products'
+    | 'categories'
+    | 'brands'
+    | 'skin-types'
+    | 'skin-concerns'
+    | 'banners'
+    | 'branding'
+    | 'pages';
 }
 
 export interface MediaPresignResponse {
@@ -36,6 +44,10 @@ export class ObjectStorageAdapter implements IMediaStorageAdapter {
         ? 'skin-concerns'
         : req.folder === 'banners'
         ? 'banners'
+        : req.folder === 'branding'
+        ? 'branding'
+        : req.folder === 'pages'
+        ? 'pages'
         : 'products';
     const objectKey = `juniha-care/${folder}/${safeName}`;
 

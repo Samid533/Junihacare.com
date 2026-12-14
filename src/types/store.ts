@@ -49,10 +49,15 @@ export interface CategoryRecord {
   name: string;
   nameBn: string;
   description?: string;
+  descriptionBn?: string;
   imageUrl?: string;
   parentId?: string | null;
   sortOrder: number;
   active: boolean;
+  seoTitle?: string;
+  seoTitleBn?: string;
+  seoDescription?: string;
+  seoDescriptionBn?: string;
 }
 
 export interface BrandRecord {
@@ -72,7 +77,15 @@ export interface BrandRecord {
   active: boolean;
   archived?: boolean;
   seoTitle?: string;
+  seoTitleBn?: string;
   seoDescription?: string;
+  seoDescriptionBn?: string;
+}
+
+export interface ComboItem {
+  productId: string;
+  variantId: string;
+  quantity?: number;
 }
 
 export interface ComboOffer {
@@ -80,8 +93,12 @@ export interface ComboOffer {
   title: string;
   titleBn: string;
   subtitle: string;
-  items: { productId: string; variantId: string }[];
+  description?: string;
+  imageUrl?: string;
+  items: ComboItem[];
   bundlePriceBdt: number;
+  startsAt?: string;
+  expiresAt?: string;
   active: boolean;
 }
 
@@ -129,10 +146,14 @@ export interface Product {
   concerns: SkinConcern[];
   concernIds?: string[];
   shortSummary: string;
+  shortSummaryBn?: string;
   description: string;
+  descriptionBn?: string;
   keyIngredients: string[];
   benefits?: string[];
+  benefitsBn?: string[];
   howToUse: string;
+  howToUseBn?: string;
   authenticityNote?: string;
   weightLabel?: string;
   shelfLife?: string;
@@ -157,7 +178,9 @@ export interface Product {
   bestSeller?: boolean;
   active: boolean;
   seoTitle?: string;
+  seoTitleBn?: string;
   seoDescription?: string;
+  seoDescriptionBn?: string;
   variants: ProductVariant[];
   createdAt: string;
   popularityScore?: number;
@@ -166,14 +189,17 @@ export interface Product {
 export interface ProductReview {
   id: string;
   productId: string;
+  customerId?: string;
   authorName: string;
   location?: string;
   rating: number;
   title?: string;
   comment: string;
   skinType?: string;
+  images?: string[];
   verifiedPurchase?: boolean;
   featuredOnHome?: boolean;
+  orderId?: string;
   active: boolean;
   createdAt: string;
 }
@@ -231,6 +257,12 @@ export interface CartValidationResult {
   subtotalBdt: number;
   itemSaleSavingsBdt: number;
   comboSavingsBdt: number;
+  appliedCombos?: {
+    comboId: string;
+    title: string;
+    count: number;
+    savingsBdt: number;
+  }[];
   promoDiscountBdt: number;
   appliedPromoCode?: string;
   promoMessage?: string;
@@ -426,6 +458,8 @@ export interface SavedCustomerAddress {
   isDefault?: boolean;
 }
 
+export type CustomerAccountStatus = 'active' | 'suspended' | 'deactivated';
+
 export interface CustomerAccount {
   id: string;
   fullName: string;
@@ -436,6 +470,8 @@ export interface CustomerAccount {
   savedArea: string;
   savedAddress: string;
   addresses?: SavedCustomerAddress[];
+  accountStatus?: CustomerAccountStatus;
+  hasPassword?: boolean;
   createdAt: string;
 }
 
@@ -571,6 +607,14 @@ export interface PromoCode {
   discountType: 'percent' | 'fixed';
   discountValue: number;
   minOrderBdt: number;
+  maxDiscountBdt?: number;
+  startsAt?: string;
+  expiresAt?: string;
+  usageLimitTotal?: number;
+  usageCount?: number;
+  perCustomerLimit?: number;
+  allowedProductIds?: string[];
+  allowedCategoryIds?: string[];
   active: boolean;
 }
 
@@ -603,6 +647,7 @@ export interface HomepageSectionConfig {
   subtitle?: string;
   subtitleBn?: string;
   ctaLabel?: string;
+  ctaLabelBn?: string;
   ctaTarget?: StoreView | string;
   bannerImageUrl?: string;
   featuredIds?: string[];
@@ -638,7 +683,9 @@ export type StoreView =
 
 export interface NavigationItemConfig {
   id: string;
+  parentId?: string | null;
   target: StoreView;
+  customUrl?: string;
   label: string;
   labelBn: string;
   enabled: boolean;
@@ -646,16 +693,110 @@ export interface NavigationItemConfig {
   sortOrder: number;
 }
 
+export type StaticPageKey =
+  | 'about'
+  | 'contact'
+  | 'faq'
+  | 'privacy'
+  | 'terms'
+  | 'shipping'
+  | 'returns';
+
+export interface StaticPageContent {
+  title: string;
+  titleBn?: string;
+  subtitle?: string;
+  subtitleBn?: string;
+  body: string;
+  bodyBn?: string;
+  seoTitle?: string;
+  seoTitleBn?: string;
+  seoDescription?: string;
+  seoDescriptionBn?: string;
+  updatedAt?: string;
+}
+
+export interface ThemeColorsConfig {
+  primaryColor: string;
+  secondaryColor: string;
+  backgroundColor: string;
+  headerColor: string;
+  footerColor: string;
+  buttonColor: string;
+  buttonTextColor: string;
+  headingColor: string;
+  paragraphColor: string;
+  cardColor: string;
+  priceColor: string;
+  discountColor: string;
+  linkColor: string;
+  linkHoverColor: string;
+  accentColor: string;
+}
+
+export interface ThemeSettingsConfig {
+  draft: ThemeColorsConfig;
+  published: ThemeColorsConfig;
+  updatedAt?: string;
+}
+
+export type BannerPosition = 'hero' | 'homepage-mid' | 'shop-top' | 'promo-strip';
+
+export interface BannerItem {
+  id: string;
+  title: string;
+  titleBn?: string;
+  subtitle?: string;
+  subtitleBn?: string;
+  desktopImageUrl: string;
+  mobileImageUrl?: string;
+  ctaText?: string;
+  ctaTextBn?: string;
+  ctaUrl?: string;
+  position: BannerPosition;
+  startsAt?: string;
+  expiresAt?: string;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface NotificationSettings {
+  orderConfirmationEmail: boolean;
+  lowStockAlerts: boolean;
+  reviewModerationAlerts: boolean;
+  alertEmail?: string;
+  alertPhone?: string;
+}
+
+export interface LanguageSettings {
+  banglaEnabled: boolean;
+  defaultLocale: 'en' | 'bn';
+  customTranslations?: {
+    en?: Record<string, string>;
+    bn?: Record<string, string>;
+  };
+}
+
 export interface StoreSettings {
   storeName: string;
   logoMark: string;
+  logoUrl?: string;
+  footerLogoUrl?: string;
+  faviconUrl?: string;
+  tagline?: string;
+  taglineBn?: string;
   announcementText: string;
+  announcementTextBn?: string;
   showAnnouncement: boolean;
   footerEnabled?: boolean;
   heroHeadline: string;
+  heroHeadlineBn?: string;
   heroSubtitle: string;
+  heroSubtitleBn?: string;
   accentPreset: AccentPreset;
   typographyPreset: TypographyPreset;
+  themeSettings?: ThemeSettingsConfig;
+  banners?: BannerItem[];
   homepageSections: HomepageSectionConfig[];
   navigationItems: NavigationItemConfig[];
   wishlistEnabled: boolean;
@@ -676,8 +817,164 @@ export interface StoreSettings {
     facebook?: string;
     tiktok?: string;
     whatsapp?: string;
+    youtube?: string;
   };
+  staticPages?: Partial<Record<StaticPageKey, StaticPageContent>>;
+  notificationSettings?: NotificationSettings;
+  languageSettings?: LanguageSettings;
   adminPasscode?: string;
+}
+
+export type AdminRole =
+  | 'Super Admin'
+  | 'Admin'
+  | 'Order Manager'
+  | 'Product Manager'
+  | 'Content Manager';
+
+export type AdminPermissionKey =
+  | 'dashboard.view'
+  | 'catalog.manage'
+  | 'inventory.manage'
+  | 'orders.manage'
+  | 'customers.manage'
+  | 'reviews.manage'
+  | 'promotions.manage'
+  | 'website.manage'
+  | 'reports.view'
+  | 'reports.profit'
+  | 'settings.manage'
+  | 'rbac.manage'
+  | 'audit.view';
+
+export interface AdminUserPublic {
+  id: string;
+  name: string;
+  email: string;
+  role: AdminRole;
+  active: boolean;
+  customPermissions?: AdminPermissionKey[];
+  lastLoginAt?: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorId?: string;
+  actorName: string;
+  actorEmail?: string;
+  actorRole: string;
+  category:
+    | 'auth'
+    | 'catalog'
+    | 'inventory'
+    | 'orders'
+    | 'customers'
+    | 'reviews'
+    | 'promotions'
+    | 'website'
+    | 'settings'
+    | 'rbac';
+  action: string;
+  entityType: string;
+  entityId?: string;
+  summary: string;
+}
+
+export type AuditCategory = AuditLogEntry['category'];
+
+export interface AdminReportsResponse {
+  overview: {
+    totalOrders: number;
+    revenueBdt: number;
+    todaysOrders: number;
+    todaysRevenueBdt: number;
+    pendingOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    totalCustomers: number;
+    totalProducts: number;
+    lowStockProductsCount: number;
+    outOfStockProductsCount: number;
+    averageOrderValueBdt: number;
+    recentOrders: Order[];
+    bestSellingProducts: {
+      productId: string;
+      name: string;
+      brand: string;
+      sku: string;
+      unitsSold: number;
+      revenueBdt: number;
+      stock: number;
+    }[];
+  };
+  sales: {
+    grossRevenueBdt: number;
+    refundedBdt: number;
+    netRevenueBdt: number;
+    paidOrdersCount: number;
+    dailySales: { date: string; orders: number; revenueBdt: number }[];
+    paymentMethodBreakdown: { method: string; orders: number; revenueBdt: number }[];
+    statusBreakdown: { status: string; count: number }[];
+  };
+  products: {
+    totalActive: number;
+    totalDraft: number;
+    totalInactive: number;
+    topProducts: {
+      productId: string;
+      name: string;
+      brand: string;
+      category: string;
+      unitsSold: number;
+      revenueBdt: number;
+      stock: number;
+      avgRating: number;
+      reviewCount: number;
+    }[];
+    categoryBreakdown: { category: string; unitsSold: number; revenueBdt: number }[];
+    brandBreakdown: { brand: string; unitsSold: number; revenueBdt: number }[];
+  };
+  inventory: {
+    totalSkus: number;
+    totalUnits: number;
+    inventoryCostValuationBdt: number;
+    inventoryRetailValuationBdt: number;
+    lowStockCount: number;
+    outOfStockCount: number;
+    expiringBatchCount: number;
+    expiredUnitsCount: number;
+    lowStockItems: {
+      productId: string;
+      variantId: string;
+      productName: string;
+      variantLabel: string;
+      sku: string;
+      stock: number;
+      threshold: number;
+    }[];
+  };
+  profit: {
+    grossRevenueBdt: number;
+    estimatedCogsBdt: number;
+    deliveryCollectedBdt: number;
+    discountsGivenBdt: number;
+    refundsBdt: number;
+    grossProfitBdt: number;
+    marginPct: number;
+    productMargins: {
+      productId: string;
+      name: string;
+      sku: string;
+      unitsSold: number;
+      revenueBdt: number;
+      cogsBdt: number;
+      profitBdt: number;
+      marginPct: number;
+      hasCostData: boolean;
+    }[];
+  };
 }
 
 export interface StoreSnapshot {

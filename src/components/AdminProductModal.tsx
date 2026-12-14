@@ -97,8 +97,10 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
     skinConcerns: dbConcerns,
     presignMediaUpload,
     openProductPreviewModal,
+    hasAdminPermission,
   } = useStore();
 
+  const canViewCost = hasAdminPermission('reports.profit');
   const isEditing = Boolean(initialProduct);
   const sortedDbSkinTypes = sortSkinTaxonomy(dbSkinTypes);
   const sortedDbConcerns = sortSkinTaxonomy(dbConcerns);
@@ -148,7 +150,9 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
     initialProduct?.categoryIds ?? (initialMatchedCategory ? [initialMatchedCategory.id] : [])
   );
   const [shortSummary, setShortSummary] = useState(initialProduct?.shortSummary ?? '');
+  const [shortSummaryBn, setShortSummaryBn] = useState(initialProduct?.shortSummaryBn ?? '');
   const [description, setDescription] = useState(initialProduct?.description ?? '');
+  const [descriptionBn, setDescriptionBn] = useState(initialProduct?.descriptionBn ?? '');
 
   // Pricing & Scheduled Sale (BDT)
   const initialFirstVariant = initialProduct?.variants?.[0];
@@ -224,7 +228,11 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
   const [benefitsText, setBenefitsText] = useState(
     initialProduct?.benefits?.join('\n') ?? ''
   );
+  const [benefitsBnText, setBenefitsBnText] = useState(
+    initialProduct?.benefitsBn?.join('\n') ?? ''
+  );
   const [howToUse, setHowToUse] = useState(initialProduct?.howToUse ?? '');
+  const [howToUseBn, setHowToUseBn] = useState(initialProduct?.howToUseBn ?? '');
   const [authenticityNote, setAuthenticityNote] = useState(
     initialProduct?.authenticityNote ?? ''
   );
@@ -260,7 +268,11 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
   const [newArrival, setNewArrival] = useState(initialProduct?.newArrival ?? false);
   const [bestSeller, setBestSeller] = useState(initialProduct?.bestSeller ?? false);
   const [seoTitle, setSeoTitle] = useState(initialProduct?.seoTitle ?? '');
+  const [seoTitleBn, setSeoTitleBn] = useState(initialProduct?.seoTitleBn ?? '');
   const [seoDescription, setSeoDescription] = useState(initialProduct?.seoDescription ?? '');
+  const [seoDescriptionBn, setSeoDescriptionBn] = useState(
+    initialProduct?.seoDescriptionBn ?? ''
+  );
 
   // Optional Variants vs Simple Single-SKU Stock
   const [hasVariants, setHasVariants] = useState<boolean>(() =>
@@ -546,10 +558,11 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
             label: v.label.trim(),
             regularPriceBdt: vReg,
             salePriceBdt: vSale,
-            costPriceBdt:
-              typeof v.costPriceBdt === 'number' && v.costPriceBdt >= 0
+            costPriceBdt: canViewCost
+              ? typeof v.costPriceBdt === 'number' && v.costPriceBdt >= 0
                 ? Math.round(v.costPriceBdt)
-                : undefined,
+                : undefined
+              : initialProduct?.variants.find((iv) => iv.id === v.id)?.costPriceBdt,
             priceBdt: vEff,
             compareAtBdt: vSale ? vReg : undefined,
             stock: Math.max(0, Math.round(v.stock)),
@@ -585,10 +598,12 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
       concerns: selectedConcernRecords.map((sc) => sc.name),
       concernIds: selectedConcernRecords.map((sc) => sc.id),
       shortSummary: shortSummary.trim() || `${brand.trim()} ${name.trim()} beauty essential.`,
+      shortSummaryBn: shortSummaryBn.trim() || undefined,
       description:
         description.trim() ||
         shortSummary.trim() ||
         'Authentic international beauty product curated by Juniha Care.',
+      descriptionBn: descriptionBn.trim() || undefined,
       keyIngredients: ingredientsText
         .split(',')
         .map((s) => s.trim())
@@ -597,8 +612,19 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean),
+      benefitsBn:
+        benefitsBnText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean).length > 0
+          ? benefitsBnText
+              .split('\n')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined,
       howToUse:
         howToUse.trim() || 'Apply evenly to clean skin as part of your daily routine.',
+      howToUseBn: howToUseBn.trim() || undefined,
       authenticityNote: authenticityNote.trim() || undefined,
       weightLabel: weightLabel.trim() || undefined,
       shelfLife: shelfLife.trim() || undefined,
@@ -609,7 +635,7 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
       currency: 'BDT',
       regularPriceBdt: Math.max(1, Math.round(regularPriceBdt)),
       salePriceBdt: validSalePrice,
-      costPriceBdt: validCostPrice,
+      costPriceBdt: canViewCost ? validCostPrice : initialProduct?.costPriceBdt,
       saleStartsAt: datetimeLocalToIso(saleStartsLocal),
       saleEndsAt: datetimeLocalToIso(saleEndsLocal),
       stock: hasVariants
@@ -629,7 +655,9 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
       newArrival,
       bestSeller,
       seoTitle: seoTitle.trim() || undefined,
+      seoTitleBn: seoTitleBn.trim() || undefined,
       seoDescription: seoDescription.trim() || undefined,
+      seoDescriptionBn: seoDescriptionBn.trim() || undefined,
       createdAt: initialProduct?.createdAt ?? new Date().toISOString(),
     };
   };
@@ -915,9 +943,9 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                 />
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
                 <label className="mb-1 block text-xs font-medium text-[#754C62]">
-                  Short Summary
+                  Short Summary (English)
                 </label>
                 <input
                   type="text"
@@ -928,15 +956,41 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                 />
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
                 <label className="mb-1 block text-xs font-medium text-[#754C62]">
-                  Full Description
+                  Short Summary (বাংলা)
+                </label>
+                <input
+                  type="text"
+                  value={shortSummaryBn}
+                  onChange={(e) => setShortSummaryBn(e.target.value)}
+                  placeholder="কার্ডে দেখানোর জন্য বাংলা সংক্ষিপ্ত বিবরণ"
+                  className="font-bangla min-h-[40px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  Full Description (English)
                 </label>
                 <textarea
                   rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-3 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  Full Description (বাংলা)
+                </label>
+                <textarea
+                  rows={3}
+                  value={descriptionBn}
+                  onChange={(e) => setDescriptionBn(e.target.value)}
+                  placeholder="পণ্যের বিস্তারিত বাংলা বিবরণ (optional)"
+                  className="font-bangla w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-3 text-sm"
                 />
               </div>
             </div>
@@ -957,7 +1011,7 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                     {pricingSummary.discountPct}% OFF
                   </span>
                 )}
-                {typeof pricingSummary.profitBdt === 'number' && (
+                {canViewCost && typeof pricingSummary.profitBdt === 'number' && (
                   <span className="text-[#2F633B]">
                     Est. Margin: {formatBdt(pricingSummary.profitBdt)} (
                     {pricingSummary.marginPct ?? 0}%)
@@ -995,19 +1049,21 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#754C62]">
-                  Purchase Cost (৳ Staff Only)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={costPriceInput}
-                  onChange={(e) => setCostPriceInput(e.target.value)}
-                  placeholder="Hidden from public API"
-                  className="min-h-[40px] w-full rounded-lg border border-[#E9DCE2] bg-[#F8DDE9]/30 px-3 text-sm tabular-nums"
-                />
-              </div>
+              {canViewCost && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                    Purchase Cost (৳ Staff Only)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={costPriceInput}
+                    onChange={(e) => setCostPriceInput(e.target.value)}
+                    placeholder="Hidden from public API"
+                    className="min-h-[40px] w-full rounded-lg border border-[#E9DCE2] bg-[#F8DDE9]/30 px-3 text-sm tabular-nums"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-[#754C62]">
@@ -1348,20 +1404,22 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                         className="mt-0.5 h-8 w-full rounded border border-[#E9DCE2] bg-white px-1.5 text-xs tabular-nums"
                       />
                     </div>
-                    <div className="sm:col-span-1">
-                      <label className="text-[10px] text-[#754C62]">Cost ৳</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={v.costPriceBdt ?? ''}
-                        onChange={(e) => {
-                          const val = e.target.value.trim() ? Number(e.target.value) : undefined;
-                          updateVariant(idx, { costPriceBdt: val });
-                        }}
-                        placeholder="—"
-                        className="mt-0.5 h-8 w-full rounded border border-[#E9DCE2] bg-[#F8DDE9]/30 px-1.5 text-xs tabular-nums"
-                      />
-                    </div>
+                    {canViewCost && (
+                      <div className="sm:col-span-1">
+                        <label className="text-[10px] text-[#754C62]">Cost ৳</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={v.costPriceBdt ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value.trim() ? Number(e.target.value) : undefined;
+                            updateVariant(idx, { costPriceBdt: val });
+                          }}
+                          placeholder="—"
+                          className="mt-0.5 h-8 w-full rounded border border-[#E9DCE2] bg-[#F8DDE9]/30 px-1.5 text-xs tabular-nums"
+                        />
+                      </div>
+                    )}
                     <div className="sm:col-span-1">
                       <label className="text-[10px] text-[#754C62]">Stock</label>
                       <input
@@ -1456,7 +1514,7 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-[#754C62]">
-                  Benefits (one bullet per line)
+                  Benefits (English, one bullet per line)
                 </label>
                 <textarea
                   rows={3}
@@ -1468,13 +1526,41 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#754C62]">How to Use</label>
+                <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  Benefits (বাংলা, প্রতি লাইনে একটি)
+                </label>
+                <textarea
+                  rows={3}
+                  value={benefitsBnText}
+                  onChange={(e) => setBenefitsBnText(e.target.value)}
+                  placeholder="ত্বকের আর্দ্রতা ধরে রাখতে সাহায্য করে&#10;হালকা ও দ্রুত শোষিত হয়"
+                  className="font-bangla w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-3 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  How to Use (English)
+                </label>
                 <textarea
                   rows={3}
                   value={howToUse}
                   onChange={(e) => setHowToUse(e.target.value)}
                   placeholder="Apply 2-3 drops evenly after toner morning and evening."
                   className="w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-3 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  How to Use (বাংলা)
+                </label>
+                <textarea
+                  rows={3}
+                  value={howToUseBn}
+                  onChange={(e) => setHowToUseBn(e.target.value)}
+                  placeholder="ব্যবহারবিধি বাংলায় লিখুন (optional)"
+                  className="font-bangla w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] p-3 text-xs"
                 />
               </div>
 
@@ -1646,11 +1732,13 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
             </div>
 
             <div className="border-t border-[#F2F0F1] pt-3 sm:col-span-2">
-              <p className="mb-2 text-xs font-semibold text-[#57243F]">Search Engine Metadata (SEO)</p>
+              <p className="mb-2 text-xs font-semibold text-[#57243F]">
+                Search Engine Metadata (SEO — English &amp; বাংলা)
+              </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
-                    SEO Title
+                    SEO Title (English)
                   </label>
                   <input
                     type="text"
@@ -1662,7 +1750,19 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
-                    SEO Description
+                    SEO Title (বাংলা)
+                  </label>
+                  <input
+                    type="text"
+                    value={seoTitleBn}
+                    onChange={(e) => setSeoTitleBn(e.target.value)}
+                    placeholder="বাংলা এসইও শিরোনাম (optional)"
+                    className="font-bangla min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                    SEO Description (English)
                   </label>
                   <input
                     type="text"
@@ -1670,6 +1770,18 @@ export function AdminProductModal({ initialProduct, onClose, onSave }: AdminProd
                     onChange={(e) => setSeoDescription(e.target.value)}
                     placeholder="Authentic international formula with fast Dhaka delivery."
                     className="min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                    SEO Description (বাংলা)
+                  </label>
+                  <input
+                    type="text"
+                    value={seoDescriptionBn}
+                    onChange={(e) => setSeoDescriptionBn(e.target.value)}
+                    placeholder="বাংলা এসইও বিবরণ (optional)"
+                    className="font-bangla min-h-[38px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs"
                   />
                 </div>
               </div>

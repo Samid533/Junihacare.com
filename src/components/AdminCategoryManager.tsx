@@ -133,10 +133,15 @@ export function AdminCategoryManager() {
         name: '',
         nameBn: '',
         description: '',
+        descriptionBn: '',
         imageUrl: '',
         parentId,
         sortOrder: siblingCount + 1,
         active: true,
+        seoTitle: '',
+        seoTitleBn: '',
+        seoDescription: '',
+        seoDescriptionBn: '',
       },
     });
   };
@@ -150,8 +155,13 @@ export function AdminCategoryManager() {
       category: {
         ...cat,
         description: cat.description ?? '',
+        descriptionBn: cat.descriptionBn ?? '',
         imageUrl: cat.imageUrl ?? '',
         parentId: cat.parentId ?? null,
+        seoTitle: cat.seoTitle ?? '',
+        seoTitleBn: cat.seoTitleBn ?? '',
+        seoDescription: cat.seoDescription ?? '',
+        seoDescriptionBn: cat.seoDescriptionBn ?? '',
       },
     });
   };
@@ -230,9 +240,14 @@ export function AdminCategoryManager() {
         nameBn: draft.nameBn.trim(),
         slug: finalSlug,
         description: draft.description?.trim() ?? '',
+        descriptionBn: draft.descriptionBn?.trim() || undefined,
         imageUrl: draft.imageUrl?.trim() || undefined,
         parentId: draft.parentId || null,
         sortOrder: Math.max(0, Number(draft.sortOrder) || 0),
+        seoTitle: draft.seoTitle?.trim() || undefined,
+        seoTitleBn: draft.seoTitleBn?.trim() || undefined,
+        seoDescription: draft.seoDescription?.trim() || undefined,
+        seoDescriptionBn: draft.seoDescriptionBn?.trim() || undefined,
       });
       if (!result.ok) {
         setFormError(result.error);
@@ -682,7 +697,7 @@ export function AdminCategoryManager() {
 
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-medium text-[#754C62]">
-                    Category Description
+                    Category Description (English)
                   </label>
                   <textarea
                     rows={2}
@@ -699,6 +714,28 @@ export function AdminCategoryManager() {
                     }
                     placeholder="Short editorial overview shown on /categories/[slug]"
                     className="w-full rounded-lg border border-[#E9DCE2] bg-white p-2.5 text-xs text-[#57243F]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                    Category Description (বাংলা)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingModal.category.descriptionBn ?? ''}
+                    onChange={(e) =>
+                      setEditingModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              category: { ...prev.category, descriptionBn: e.target.value },
+                            }
+                          : prev
+                      )
+                    }
+                    placeholder="বিভাগের বাংলা বিবরণ (optional)"
+                    className="font-bangla w-full rounded-lg border border-[#E9DCE2] bg-white p-2.5 text-xs text-[#57243F]"
                   />
                 </div>
 
@@ -835,6 +872,95 @@ export function AdminCategoryManager() {
                     />
                     <span>Active &amp; visible on public storefront</span>
                   </label>
+                </div>
+
+                <div className="space-y-2.5 rounded-xl border border-[#E9DCE2] bg-white p-3.5 sm:col-span-2">
+                  <p className="text-xs font-semibold text-[#57243F]">
+                    SEO Metadata (English &amp; বাংলা)
+                  </p>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        SEO Title (English)
+                      </label>
+                      <input
+                        type="text"
+                        value={editingModal.category.seoTitle ?? ''}
+                        onChange={(e) =>
+                          setEditingModal((prev) =>
+                            prev
+                              ? { ...prev, category: { ...prev.category, seoTitle: e.target.value } }
+                              : prev
+                          )
+                        }
+                        placeholder="e.g. Serums & Essences | Juniha Care"
+                        className="min-h-[36px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        SEO Title (বাংলা)
+                      </label>
+                      <input
+                        type="text"
+                        value={editingModal.category.seoTitleBn ?? ''}
+                        onChange={(e) =>
+                          setEditingModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  category: { ...prev.category, seoTitleBn: e.target.value },
+                                }
+                              : prev
+                          )
+                        }
+                        placeholder="বাংলা এসইও শিরোনাম (optional)"
+                        className="font-bangla min-h-[36px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        SEO Description (English)
+                      </label>
+                      <input
+                        type="text"
+                        value={editingModal.category.seoDescription ?? ''}
+                        onChange={(e) =>
+                          setEditingModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  category: { ...prev.category, seoDescription: e.target.value },
+                                }
+                              : prev
+                          )
+                        }
+                        placeholder="Search meta description..."
+                        className="min-h-[36px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[#754C62]">
+                        SEO Description (বাংলা)
+                      </label>
+                      <input
+                        type="text"
+                        value={editingModal.category.seoDescriptionBn ?? ''}
+                        onChange={(e) =>
+                          setEditingModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  category: { ...prev.category, seoDescriptionBn: e.target.value },
+                                }
+                              : prev
+                          )
+                        }
+                        placeholder="বাংলা এসইও বিবরণ (optional)"
+                        className="font-bangla min-h-[36px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-2.5 text-xs"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

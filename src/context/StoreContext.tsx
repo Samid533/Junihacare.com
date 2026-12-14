@@ -13,6 +13,7 @@ import {
   AdminStatusResponse,
   ApiError,
   apiClient,
+  AuditLogsPageResponse,
   BrandReferencesResponse,
   CategoryReferencesResponse,
   InitiateGatewayResponse,
@@ -25,6 +26,11 @@ import {
   storeRepository,
 } from '../services/repository';
 import {
+  AdminPermissionKey,
+  AdminReportsResponse,
+  AdminRole,
+  AdminUserPublic,
+  AuditCategory,
   BrandRecord,
   CartItem,
   CartValidationResult,
@@ -32,6 +38,7 @@ import {
   CategoryRecord,
   ComboOffer,
   CustomerAccount,
+  CustomerAccountStatus,
   DeliveryZone,
   HomepageSectionConfig,
   HomepageSectionId,
@@ -65,11 +72,26 @@ import {
 } from '../utils/deliveryHelpers';
 import { normalizePaymentSettings } from '../utils/paymentHelpers';
 import {
-  getEffectiveUnitPrice,
   getProductVariantOrDefault,
   isProductPubliclyVisible,
 } from '../utils/productHelpers';
+import {
+  buildComboCartAdditions,
+  computeComboSavingsForCart,
+  isDateWindowActive,
+} from '../utils/promoHelpers';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  hasAdminPermission as checkAdminPermission,
+} from '../utils/rbacHelpers';
 import { normalizeTaxonomySlug, sortSkinTaxonomy } from '../utils/skinTaxonomyHelpers';
+import {
+  isSafeNavigationHref,
+  normalizeThemeSettings,
+  pickLocalized,
+  themeColorsToCssVars,
+} from '../utils/websiteHelpers';
+import type { StaticPageKey, ThemeColorsConfig } from '../types/store';
 
 export interface HydratedCartItem {
   item: CartItem;
@@ -129,6 +151,7 @@ export type ReviewMutationResult =
   | { ok: false; error: string };
 
 const CUSTOMER_PROFILE_KEY = 'juniha_care_customer_profile_v1';
+const RECENTLY_VIEWED_KEY = 'juniha_care_recently_viewed_v1';
 
 const SIMPLE_PATH_TO_VIEW: Record<string, StoreView> = {
   '/': 'home',
@@ -258,8 +281,11 @@ interface StoreContextValue {
   activeReviews: ProductReview[];
   settings: StoreSettings;
   locale: Locale;
+  banglaEnabled: boolean;
   setLocale: (loc: Locale) => void;
   t: TranslationDictionary;
+  themePreviewColors: ThemeColorsConfig | null;
+  setThemePreviewColors: (colors: ThemeColorsConfig | null) => void;
   cart: CartItem[];
   hydratedCart: HydratedCartItem[];
   cartCount: number;
@@ -276,19 +302,38 @@ interface StoreContextValue {
     itemsOverride?: CartItem[]
   ) => Promise<CartValidationResult | null>;
   wishlist: string[];
+  recentlyViewedIds: string[];
+  recentlyViewedProducts: Product[];
+  trackProductView: (productId: string) => void;
   activeCustomer: CustomerAccount | null;
   isAccountOpen: boolean;
   setIsAccountOpen: (open: boolean) => void;
-  signInCustomer: (phone: string) => Promise<boolean>;
+  signInCustomer: (phone: string, password?: string) => Promise<boolean>;
   registerCustomer: (input: {
     fullName: string;
     phone: string;
     email?: string;
+    password?: string;
     savedZone: DeliveryZone;
     savedDistrict?: string;
     savedArea: string;
     savedAddress: string;
   }) => Promise<CustomerAccount | null>;
+  updateCustomerProfile: (payload: {
+    fullName: string;
+    email?: string;
+    phone?: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }) => Promise<{ ok: true; customer: CustomerAccount } | { ok: false; error: string }>;
+  requestPasswordReset: (
+    phone: string
+  ) => Promise<{ ok: true; message: string; resetCodePreview?: string } | { ok: false; error: string }>;
+  confirmPasswordReset: (payload: {
+    phone: string;
+    code: string;
+    newPassword: string;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
   saveCustomerAddress: (
     address: Omit<SavedCustomerAddress, 'id'> & { id?: string }
   ) => Promise<CustomerAccount | null>;
@@ -382,6 +427,8 @@ interface StoreContextValue {
       comment: string;
       skinType?: string;
       orderId?: string;
+      customerPhone?: string;
+      images?: string[];
     }
   ) => Promise<ReviewMutationResult>;
   moderateReview: (
@@ -391,13 +438,48 @@ interface StoreContextValue {
   deleteReview: (reviewId: string) => Promise<boolean>;
   // Admin capabilities (Bearer token kept strictly in React state memory)
   isAdminAuthenticated: boolean;
+  adminActor: AdminUserPublic | null;
+  adminPermissions: AdminPermissionKey[];
+  hasAdminPermission: (permission: AdminPermissionKey) => boolean;
+  adminUsers: AdminUserPublic[];
+  rolePermissions: Record<AdminRole, AdminPermissionKey[]>;
+  adminReports: AdminReportsResponse | null;
+  auditLogsPage: AuditLogsPageResponse | null;
   adminStatus: AdminStatusResponse | null;
   gatewayReadiness: PaymentGatewayReadinessResponse | null;
   refreshAdminStatus: () => Promise<void>;
   refreshAdminStore: () => Promise<void>;
+  refreshAdminReports: () => Promise<void>;
+  refreshAuditLogs: (params?: {
+    category?: AuditCategory | 'all';
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }) => Promise<void>;
   bootstrapAdmin: (passcode: string) => Promise<{ ok: boolean; error?: string }>;
   loginAdmin: (passcode: string) => Promise<{ ok: boolean; error?: string }>;
+  loginAdminWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   logoutAdmin: () => void;
+  updateCustomerStatus: (
+    customerId: string,
+    accountStatus: CustomerAccountStatus
+  ) => Promise<boolean>;
+  upsertAdminUser: (payload: {
+    id?: string;
+    name: string;
+    email: string;
+    role: AdminRole;
+    active: boolean;
+    password?: string;
+    customPermissions?: AdminPermissionKey[];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteAdminUser: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  saveRolePermissions: (
+    rolePermissions: Partial<Record<AdminRole, AdminPermissionKey[]>>
+  ) => Promise<{ ok: boolean; error?: string }>;
   upsertProduct: (product: Product) => Promise<ProductMutationResult>;
   deleteProduct: (productId: string) => Promise<void>;
   upsertCategory: (cat: CategoryRecord) => Promise<CategoryMutationResult>;
@@ -490,7 +572,15 @@ interface StoreContextValue {
     fileName: string;
     contentType: 'image/jpeg' | 'image/png' | 'image/webp';
     sizeBytes: number;
-    folder?: 'products' | 'categories' | 'brands' | 'skin-types' | 'skin-concerns' | 'banners';
+    folder?:
+      | 'products'
+      | 'categories'
+      | 'brands'
+      | 'skin-types'
+      | 'skin-concerns'
+      | 'banners'
+      | 'branding'
+      | 'pages';
   }) => Promise<MediaPresignResponse | null>;
   resetDemoData: () => Promise<void>;
   toast: ToastState | null;
@@ -509,12 +599,6 @@ const DEFAULT_FILTERS: CatalogFilters = {
   concern: 'All',
   sortBy: 'featured',
 };
-
-const ACCENT_PALETTES = {
-  rosewood: { accent: '#CC0079', hover: '#A60062', wash: '#F8DDE9' },
-  plum: { accent: '#57243F', hover: '#3E172C', wash: '#F8DDE9' },
-  coral: { accent: '#B83265', hover: '#96234F', wash: '#FBECEF' },
-} as const;
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
@@ -566,16 +650,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [returnRecords, setReturnRecords] = useState<OrderReturnRecord[]>([]);
 
-  // Customer-facing session data
+  // Customer-facing session data (token kept strictly in React memory)
   const [activeCustomer, setActiveCustomer] = useState<CustomerAccount | null>(() =>
     loadStoredCustomerProfile()
   );
+  const [customerToken, setCustomerToken] = useState<string | null>(null);
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
   const [recentOrderIds, setRecentOrderIds] = useState<string[]>([
     'JC-1041',
     'JC-1042',
     'JC-1043',
   ]);
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(RECENTLY_VIEWED_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string').slice(0, 10)
+        : [];
+    } catch {
+      return [];
+    }
+  });
 
   const guestSessionId = useMemo(() => storeRepository.getOrCreateGuestCartId(), []);
   const [cart, setCart] = useState<CartItem[]>(() => storeRepository.loadCart());
@@ -594,6 +691,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return 'en';
     }
   });
+  const [themePreviewColors, setThemePreviewColors] = useState<ThemeColorsConfig | null>(null);
 
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [activeView, setActiveView] = useState<StoreView>(initialRoute.view);
@@ -622,8 +720,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [trackedOrderQuery, setTrackedOrderQuery] = useState('JC-1042');
   const [trackedOrderPhone, setTrackedOrderPhone] = useState('');
 
-  // Admin auth state strictly in React memory (never persisted to localStorage/sessionStorage)
+  // Admin auth & RBAC state strictly in React memory (never persisted to localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminActor, setAdminActor] = useState<AdminUserPublic | null>(null);
+  const [adminPermissions, setAdminPermissions] = useState<AdminPermissionKey[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminUserPublic[]>([]);
+  const [rolePermissions, setRolePermissions] = useState<
+    Record<AdminRole, AdminPermissionKey[]>
+  >(DEFAULT_ROLE_PERMISSIONS);
+  const [adminReports, setAdminReports] = useState<AdminReportsResponse | null>(null);
+  const [auditLogsPage, setAuditLogsPage] = useState<AuditLogsPageResponse | null>(null);
   const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
   const [gatewayReadiness, setGatewayReadiness] = useState<PaymentGatewayReadinessResponse | null>(
     null
@@ -687,9 +793,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    const normalizedTheme = normalizeThemeSettings(incoming);
     return {
       ...SEED_SETTINGS,
       ...incoming,
+      themeSettings: normalizedTheme,
+      banners: Array.isArray(incoming.banners) ? incoming.banners : SEED_SETTINGS.banners,
+      languageSettings: {
+        banglaEnabled:
+          typeof incoming.languageSettings?.banglaEnabled === 'boolean'
+            ? incoming.languageSettings.banglaEnabled
+            : true,
+        defaultLocale: incoming.languageSettings?.defaultLocale ?? 'en',
+        customTranslations: incoming.languageSettings?.customTranslations ?? { en: {}, bn: {} },
+      },
       footerEnabled:
         typeof incoming.footerEnabled === 'boolean'
           ? incoming.footerEnabled
@@ -719,7 +836,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCombos(data.combos);
       setPromos(data.promos);
       setReviews(data.reviews ?? []);
-      setSettings(normalizeSettings(data.settings));
+      const normalizedSettings = normalizeSettings(data.settings);
+      setSettings(normalizedSettings);
+      try {
+        const storedLocale = window.localStorage.getItem('juniha_locale');
+        if (!storedLocale && normalizedSettings.languageSettings?.defaultLocale) {
+          setLocaleState(normalizedSettings.languageSettings.defaultLocale);
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
     } catch {
       // Keep graceful state if server is temporarily restarting
     } finally {
@@ -775,11 +901,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const hydrateInitialSessionAndCart = async () => {
       if (activeCustomer) {
+        if (activeCustomer.hasPassword) {
+          // Accounts with password protection require interactive sign-in; keep profile hydrated only if passwordless
+          return;
+        }
         try {
           const res = await apiClient.signInCustomer(activeCustomer.phone);
           if (cancelled) return;
           setActiveCustomer(res.customer);
           setCustomerOrders(res.orders);
+          if (res.token) setCustomerToken(res.token);
           try {
             window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
           } catch {
@@ -815,8 +946,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               setCartValidation(savedRes.validation);
             }
           }
-        } catch {
-          // Keep stored profile if offline
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            setActiveCustomer(null);
+            setCustomerOrders([]);
+            try {
+              window.localStorage.removeItem(CUSTOMER_PROFILE_KEY);
+            } catch {
+              // Ignore
+            }
+          }
         }
         return;
       }
@@ -849,13 +988,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Apply controlled theme palette & typography CSS vars dynamically
+  const banglaEnabled = settings.languageSettings?.banglaEnabled !== false;
+  const effectiveLocale: Locale = banglaEnabled ? locale : 'en';
+
+  // Apply controlled theme CSS variables (live draft preview or published DB theme) & typography
   useEffect(() => {
-    const palette = ACCENT_PALETTES[settings.accentPreset] ?? ACCENT_PALETTES.rosewood;
+    const publishedTheme = normalizeThemeSettings(settings).published;
+    const activeColors = themePreviewColors ?? publishedTheme;
+    const cssVars = themeColorsToCssVars(activeColors);
     const root = document.documentElement;
-    root.style.setProperty('--jc-accent', palette.accent);
-    root.style.setProperty('--jc-accent-hover', palette.hover);
-    root.style.setProperty('--jc-accent-wash', palette.wash);
+
+    for (const [varName, val] of Object.entries(cssVars)) {
+      root.style.setProperty(varName, val);
+    }
 
     if (settings.typographyPreset === 'modern') {
       root.style.setProperty(
@@ -868,18 +1013,63 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         '"Playfair Display", "Hind Siliguri", "Noto Sans Bengali", Georgia, serif'
       );
     }
-  }, [settings.accentPreset, settings.typographyPreset]);
+  }, [settings, themePreviewColors]);
 
-  const setLocale = useCallback((loc: Locale) => {
-    setLocaleState(loc);
-    try {
-      window.localStorage.setItem('juniha_locale', loc);
-    } catch {
-      // Ignore
+  // Sync dynamic favicon safely when customized by admin
+  useEffect(() => {
+    const rawFavicon = settings.faviconUrl?.trim();
+    const isSafeIcon =
+      rawFavicon &&
+      (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawFavicon) ||
+        rawFavicon.startsWith('/src/assets/') ||
+        /^https?:\/\//i.test(rawFavicon));
+
+    let linkEl = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
+    if (isSafeIcon) {
+      if (!linkEl) {
+        linkEl = document.createElement('link');
+        linkEl.rel = 'icon';
+        document.head.appendChild(linkEl);
+      }
+      linkEl.href = rawFavicon;
+    } else if (linkEl) {
+      linkEl.removeAttribute('href');
     }
-  }, []);
+  }, [settings.faviconUrl]);
 
-  const t = TRANSLATIONS[locale];
+  useEffect(() => {
+    document.documentElement.lang = effectiveLocale === 'bn' ? 'bn' : 'en';
+  }, [effectiveLocale]);
+
+  const setLocale = useCallback(
+    (loc: Locale) => {
+      const next = loc === 'bn' && !banglaEnabled ? 'en' : loc;
+      setLocaleState(next);
+      try {
+        window.localStorage.setItem('juniha_locale', next);
+      } catch {
+        // Ignore
+      }
+    },
+    [banglaEnabled]
+  );
+
+  const t = useMemo<TranslationDictionary>(() => {
+    const base = TRANSLATIONS[effectiveLocale];
+    const custom = settings.languageSettings?.customTranslations?.[effectiveLocale];
+    if (!custom) return base;
+    const cleanOverrides: Partial<TranslationDictionary> = {};
+    for (const [key, val] of Object.entries(custom)) {
+      if (typeof val !== 'string' || !val.trim()) continue;
+      if (key in base && typeof base[key as keyof TranslationDictionary] === 'string') {
+        (cleanOverrides as Record<string, string>)[key] = val.trim();
+      }
+    }
+    return {
+      ...base,
+      ...cleanOverrides,
+    };
+  }, [effectiveLocale, settings.languageSettings]);
 
   useEffect(() => {
     storeRepository.saveCart(cart);
@@ -889,10 +1079,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     storeRepository.saveWishlist(wishlist);
   }, [wishlist]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RECENTLY_VIEWED_KEY, JSON.stringify(recentlyViewedIds));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [recentlyViewedIds]);
+
   const activeProducts = useMemo(
     () => products.filter((p) => isProductPubliclyVisible(p)),
     [products]
   );
+
+  const recentlyViewedProducts = useMemo(
+    () =>
+      recentlyViewedIds
+        .map((id) => activeProducts.find((p) => p.id === id))
+        .filter((p): p is Product => Boolean(p)),
+    [recentlyViewedIds, activeProducts]
+  );
+
+  const trackProductView = useCallback((productId: string) => {
+    setRecentlyViewedIds((prev) => [productId, ...prev.filter((id) => id !== productId)].slice(0, 10));
+  }, []);
 
   const selectedProduct = useMemo(
     () => previewProduct ?? products.find((p) => p.id === selectedProductId) ?? null,
@@ -922,26 +1132,72 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [skinConcerns]
   );
 
-  // Sync dynamic document <title> and <meta name="description"> safely for SEO
+  // Sync dynamic document <title> and <meta name="description"> safely for SEO (English & optional Bangla fallback)
   useEffect(() => {
     const storeName = settings.storeName || 'Juniha Care';
-    let nextTitle = `${storeName} – Authentic Global Beauty, Trusted Every Day`;
+    const taglineLoc = pickLocalized(
+      settings.tagline || 'Authentic Global Beauty, Trusted Every Day',
+      settings.taglineBn,
+      effectiveLocale,
+      banglaEnabled
+    );
+    let nextTitle = `${storeName} – ${taglineLoc}`;
     let nextDescription =
       'Authentic Global Beauty, Trusted Every Day. Shop curated Korean skincare, international cosmetics, and gentle daily beauty essentials in Bangladesh.';
 
+    const staticKeys: StaticPageKey[] = [
+      'about',
+      'contact',
+      'faq',
+      'privacy',
+      'terms',
+      'shipping',
+      'returns',
+    ];
+
     if (selectedProduct && !previewProduct) {
-      nextTitle =
-        selectedProduct.seoTitle?.trim() ||
-        `${selectedProduct.brand} ${selectedProduct.name} — ${storeName}`;
+      const seoT = pickLocalized(
+        selectedProduct.seoTitle,
+        selectedProduct.seoTitleBn,
+        effectiveLocale,
+        banglaEnabled
+      );
+      const prodNameLoc = pickLocalized(
+        selectedProduct.name,
+        selectedProduct.nameBn,
+        effectiveLocale,
+        banglaEnabled
+      );
+      nextTitle = seoT || `${selectedProduct.brand} ${prodNameLoc} — ${storeName}`;
       nextDescription =
-        selectedProduct.seoDescription?.trim() || selectedProduct.shortSummary;
+        pickLocalized(
+          selectedProduct.seoDescription,
+          selectedProduct.seoDescriptionBn,
+          effectiveLocale,
+          banglaEnabled
+        ) ||
+        pickLocalized(
+          selectedProduct.shortSummary,
+          selectedProduct.shortSummaryBn,
+          effectiveLocale,
+          banglaEnabled
+        );
     } else if (activeView === 'brand-detail' && selectedBrandSlug) {
       const matched = brands.find(
         (b) => b.slug.toLowerCase() === selectedBrandSlug.toLowerCase()
       );
       if (matched) {
-        nextTitle = matched.seoTitle?.trim() || `${matched.name} — ${storeName}`;
-        nextDescription = matched.seoDescription?.trim() || matched.description;
+        nextTitle =
+          pickLocalized(matched.seoTitle, matched.seoTitleBn, effectiveLocale, banglaEnabled) ||
+          `${pickLocalized(matched.name, matched.nameBn, effectiveLocale, banglaEnabled)} — ${storeName}`;
+        nextDescription =
+          pickLocalized(
+            matched.seoDescription,
+            matched.seoDescriptionBn,
+            effectiveLocale,
+            banglaEnabled
+          ) ||
+          pickLocalized(matched.description, matched.descriptionBn, effectiveLocale, banglaEnabled);
       }
     } else if (activeView === 'brands') {
       nextTitle = `Brands Directory — ${storeName}`;
@@ -952,20 +1208,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         (c) => c.slug.toLowerCase() === selectedCategorySlug.toLowerCase()
       );
       if (matchedCat) {
-        nextTitle = `${matchedCat.name} — ${storeName}`;
-        if (matchedCat.description?.trim()) {
-          nextDescription = matchedCat.description.trim();
-        }
+        nextTitle =
+          pickLocalized(matchedCat.seoTitle, matchedCat.seoTitleBn, effectiveLocale, banglaEnabled) ||
+          `${pickLocalized(matchedCat.name, matchedCat.nameBn, effectiveLocale, banglaEnabled)} — ${storeName}`;
+        const catDesc =
+          pickLocalized(
+            matchedCat.seoDescription,
+            matchedCat.seoDescriptionBn,
+            effectiveLocale,
+            banglaEnabled
+          ) ||
+          pickLocalized(
+            matchedCat.description,
+            matchedCat.descriptionBn,
+            effectiveLocale,
+            banglaEnabled
+          );
+        if (catDesc) nextDescription = catDesc;
       }
     } else if (activeView === 'skin-type-detail' && selectedSkinTypeSlug) {
       const matchedType = skinTypes.find(
         (st) => st.slug.toLowerCase() === selectedSkinTypeSlug.toLowerCase()
       );
       if (matchedType) {
-        nextTitle = `${matchedType.name} Skincare & Beauty — ${storeName}`;
-        if (matchedType.description?.trim()) {
-          nextDescription = matchedType.description.trim();
-        }
+        nextTitle = `${pickLocalized(matchedType.name, matchedType.nameBn, effectiveLocale, banglaEnabled)} — ${storeName}`;
+        const typeDesc = pickLocalized(
+          matchedType.description,
+          matchedType.descriptionBn,
+          effectiveLocale,
+          banglaEnabled
+        );
+        if (typeDesc) nextDescription = typeDesc;
       }
     } else if (activeView === 'skin-types') {
       nextTitle = `Shop by Skin Type — ${storeName}`;
@@ -976,15 +1249,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         (sc) => sc.slug.toLowerCase() === selectedSkinConcernSlug.toLowerCase()
       );
       if (matchedConcern) {
-        nextTitle = `${matchedConcern.name} Beauty Picks — ${storeName}`;
-        if (matchedConcern.description?.trim()) {
-          nextDescription = matchedConcern.description.trim();
-        }
+        nextTitle = `${pickLocalized(matchedConcern.name, matchedConcern.nameBn, effectiveLocale, banglaEnabled)} — ${storeName}`;
+        const concernDesc = pickLocalized(
+          matchedConcern.description,
+          matchedConcern.descriptionBn,
+          effectiveLocale,
+          banglaEnabled
+        );
+        if (concernDesc) nextDescription = concernDesc;
       }
     } else if (activeView === 'skin-concerns') {
       nextTitle = `Shop by Skin Concern — ${storeName}`;
       nextDescription =
         'Browse everyday cosmetic skincare formulas organized by dryness, uneven tone, excess oil, skin barrier care, and more.';
+    } else if (staticKeys.includes(activeView as StaticPageKey)) {
+      const page = settings.staticPages?.[activeView as StaticPageKey];
+      if (page) {
+        const pageSeoTitle = pickLocalized(
+          page.seoTitle,
+          page.seoTitleBn,
+          effectiveLocale,
+          banglaEnabled
+        );
+        const pageTitle = pickLocalized(page.title, page.titleBn, effectiveLocale, banglaEnabled);
+        nextTitle = pageSeoTitle || `${pageTitle} — ${storeName}`;
+        const pageDesc =
+          pickLocalized(
+            page.seoDescription,
+            page.seoDescriptionBn,
+            effectiveLocale,
+            banglaEnabled
+          ) || pickLocalized(page.subtitle, page.subtitleBn, effectiveLocale, banglaEnabled);
+        if (pageDesc) nextDescription = pageDesc;
+      }
     }
 
     document.title = nextTitle;
@@ -994,8 +1291,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [
     activeView,
+    banglaEnabled,
     brands,
     categories,
+    effectiveLocale,
     skinTypes,
     skinConcerns,
     selectedBrandSlug,
@@ -1004,10 +1303,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     selectedSkinConcernSlug,
     selectedProduct,
     previewProduct,
+    settings.staticPages,
     settings.storeName,
+    settings.tagline,
+    settings.taglineBn,
   ]);
 
-  const activeCombos = useMemo(() => combos.filter((c) => c.active), [combos]);
+  const activeCombos = useMemo(
+    () =>
+      combos.filter((c) => c.active && isDateWindowActive(c.startsAt, c.expiresAt).active),
+    [combos]
+  );
   const activeReviews = useMemo(
     () =>
       [...reviews]
@@ -1055,11 +1361,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signInCustomer = useCallback(
-    async (phone: string): Promise<boolean> => {
+    async (phone: string, password?: string): Promise<boolean> => {
       try {
-        const res = await apiClient.signInCustomer(phone);
+        const res = await apiClient.signInCustomer(phone, password);
         setActiveCustomer(res.customer);
         setCustomerOrders(res.orders);
+        if (res.token) setCustomerToken(res.token);
         try {
           window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
         } catch {
@@ -1112,6 +1419,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fullName: string;
       phone: string;
       email?: string;
+      password?: string;
       savedZone: DeliveryZone;
       savedDistrict?: string;
       savedArea: string;
@@ -1121,6 +1429,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await apiClient.registerCustomer(input);
         setActiveCustomer(res.customer);
         setCustomerOrders(res.orders);
+        if (res.token) setCustomerToken(res.token);
         try {
           window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
         } catch {
@@ -1161,6 +1470,86 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [guestSessionId, selectedDeliveryZone, settings, showToast]
+  );
+
+  const updateCustomerProfile = useCallback(
+    async (payload: {
+      fullName: string;
+      email?: string;
+      phone?: string;
+      currentPassword?: string;
+      newPassword?: string;
+    }): Promise<{ ok: true; customer: CustomerAccount } | { ok: false; error: string }> => {
+      if (!activeCustomer) {
+        return { ok: false, error: 'Please sign in first.' };
+      }
+      try {
+        const res = await apiClient.updateCustomerProfile(
+          activeCustomer.id,
+          { ...payload, customerPhone: activeCustomer.phone },
+          customerToken
+        );
+        setActiveCustomer(res.customer);
+        try {
+          window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
+        } catch {
+          // Ignore
+        }
+        showToast('Profile updated successfully', 'success');
+        return { ok: true, customer: res.customer };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to update profile.';
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+    },
+    [activeCustomer, customerToken, showToast]
+  );
+
+  const requestPasswordReset = useCallback(
+    async (
+      phone: string
+    ): Promise<
+      { ok: true; message: string; resetCodePreview?: string } | { ok: false; error: string }
+    > => {
+      try {
+        const res = await apiClient.requestPasswordReset(phone);
+        showToast(res.message, 'success');
+        return { ok: true, message: res.message, resetCodePreview: res.resetCodePreview };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to request password reset.';
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+    },
+    [showToast]
+  );
+
+  const confirmPasswordReset = useCallback(
+    async (payload: {
+      phone: string;
+      code: string;
+      newPassword: string;
+    }): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const res = await apiClient.confirmPasswordReset(payload);
+        setActiveCustomer(res.customer);
+        setCustomerOrders(res.orders);
+        if (res.token) setCustomerToken(res.token);
+        try {
+          window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
+        } catch {
+          // Ignore
+        }
+        showToast('Password updated and signed in!', 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to verify reset code.';
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+    },
+    [showToast]
   );
 
   const saveCustomerAddress = useCallback(
@@ -1219,6 +1608,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const signOutCustomer = useCallback(() => {
     setActiveCustomer(null);
+    setCustomerToken(null);
     setCustomerOrders([]);
     try {
       window.localStorage.removeItem(CUSTOMER_PROFILE_KEY);
@@ -1265,49 +1655,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [hydratedCart]
   );
 
-  const comboSavingsBdt = useMemo(() => {
-    let totalSavings = 0;
-    const remainingQty = new Map<string, number>();
-    for (const entry of hydratedCart) {
-      remainingQty.set(`${entry.product.id}::${entry.variant.id}`, entry.item.quantity);
-    }
+  const comboSavingsBdt = useMemo(
+    () => computeComboSavingsForCart(cart, activeCombos, products).comboSavingsBdt,
+    [cart, activeCombos, products]
+  );
 
-    for (const combo of activeCombos) {
-      if (combo.items.length === 0) continue;
-      let bundleSets = Infinity;
-      let regularSum = 0;
-      for (const item of combo.items) {
-        const key = `${item.productId}::${item.variantId}`;
-        const qty = remainingQty.get(key) ?? 0;
-        const prod = products.find((p) => p.id === item.productId && isProductPubliclyVisible(p));
-        const resolved = prod ? getProductVariantOrDefault(prod, item.variantId) : null;
-        if (!prod || !resolved || qty <= 0) {
-          bundleSets = 0;
-          break;
-        }
-        bundleSets = Math.min(bundleSets, qty);
-        regularSum += getEffectiveUnitPrice(
-          prod,
-          resolved.isSyntheticDefault ? null : resolved.variant
-        ).effectivePriceBdt;
-      }
-
-      if (bundleSets > 0 && bundleSets !== Infinity && regularSum > combo.bundlePriceBdt) {
-        const perSetSaving = regularSum - combo.bundlePriceBdt;
-        totalSavings += perSetSaving * bundleSets;
-        for (const item of combo.items) {
-          const key = `${item.productId}::${item.variantId}`;
-          remainingQty.set(key, (remainingQty.get(key) ?? 0) - bundleSets);
-        }
-      }
-    }
-    return totalSavings;
-  }, [hydratedCart, activeCombos, products]);
-
-  const openProductModal = useCallback((productId: string) => {
-    setPreviewProduct(null);
-    setSelectedProductId(productId);
-  }, []);
+  const openProductModal = useCallback(
+    (productId: string) => {
+      setPreviewProduct(null);
+      setSelectedProductId(productId);
+      trackProductView(productId);
+    },
+    [trackProductView]
+  );
   const openProductPreviewModal = useCallback((product: Product) => {
     setSelectedProductId(null);
     setPreviewProduct(product);
@@ -1341,7 +1701,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         navigateToView('home');
         return;
       }
+      if (/^https?:\/\//i.test(clean)) {
+        if (isSafeNavigationHref(clean)) {
+          window.location.assign(clean);
+        }
+        return;
+      }
       if (clean.startsWith('/')) {
+        if (!isSafeNavigationHref(clean)) {
+          navigateToView('home');
+          return;
+        }
         const parsed = parseRouteFromPathname(clean);
         if (parsed.categorySlug) {
           setSelectedCategorySlug(parsed.categorySlug);
@@ -1597,6 +1967,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           items: targetItems,
           promoCode,
           deliveryZone: targetZone,
+          customerPhone: activeCustomer?.phone,
+          customerId: activeCustomer?.id,
         });
         setCartValidation(res.validation);
         if (res.validation.hasAdjustments && !itemsOverride) {
@@ -1609,7 +1981,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setIsValidatingCart(false);
       }
     },
-    [selectedDeliveryZone]
+    [activeCustomer?.id, activeCustomer?.phone, selectedDeliveryZone]
   );
 
   const addToCart = useCallback(
@@ -1697,28 +2069,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addComboToCart = useCallback(
     (combo: ComboOffer): boolean => {
+      const built = buildComboCartAdditions(combo, products);
+      if (!built.ok) {
+        showToast(built.error, 'error');
+        return false;
+      }
       const prev = cartRef.current;
-      for (const entry of combo.items) {
-        const product = products.find((p) => p.id === entry.productId && isProductPubliclyVisible(p));
-        const resolved = product ? getProductVariantOrDefault(product, entry.variantId) : null;
+      for (const addition of built.items) {
+        const product = products.find((p) => p.id === addition.productId && isProductPubliclyVisible(p));
+        const resolved = product ? getProductVariantOrDefault(product, addition.variantId) : null;
         const inBag =
-          prev.find((c) => c.productId === entry.productId && c.variantId === entry.variantId)
+          prev.find((c) => c.productId === addition.productId && c.variantId === addition.variantId)
             ?.quantity ?? 0;
-        if (!product || !resolved || resolved.variant.stock < inBag + 1) {
+        if (!product || !resolved || resolved.variant.stock < inBag + addition.quantity) {
           showToast(`Insufficient stock for "${combo.title}".`, 'error');
           return false;
         }
       }
 
       let nextCart = [...prev];
-      for (const entry of combo.items) {
+      for (const addition of built.items) {
         const idx = nextCart.findIndex(
-          (c) => c.productId === entry.productId && c.variantId === entry.variantId
+          (c) => c.productId === addition.productId && c.variantId === addition.variantId
         );
         if (idx >= 0) {
-          nextCart[idx] = { ...nextCart[idx], quantity: nextCart[idx].quantity + 1 };
+          nextCart[idx] = {
+            ...nextCart[idx],
+            quantity: nextCart[idx].quantity + addition.quantity,
+          };
         } else {
-          nextCart = [...nextCart, { productId: entry.productId, variantId: entry.variantId, quantity: 1 }];
+          nextCart = [...nextCart, addition];
         }
       }
 
@@ -1935,10 +2315,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [refreshCatalog, showToast, syncUpdatedCustomerOrder]
   );
 
+  const hasAdminPermission = useCallback(
+    (permission: AdminPermissionKey): boolean =>
+      checkAdminPermission(adminPermissions, permission),
+    [adminPermissions]
+  );
+
   const handleAdminError = useCallback(
     (err: unknown, fallbackMessage: string) => {
       if (err instanceof ApiError && err.status === 401) {
         setAdminToken(null);
+        setAdminActor(null);
+        setAdminPermissions([]);
+        setAdminUsers([]);
+        setAdminReports(null);
+        setAuditLogsPage(null);
         setOrders([]);
         setCustomers([]);
         setInventoryBatches([]);
@@ -1946,7 +2337,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setStockMovements([]);
         setReturnRecords([]);
         setGatewayReadiness(null);
-        showToast('Owner session expired. Please unlock again.', 'error');
+        showToast('Staff session expired. Please sign in again.', 'error');
         return;
       }
       const msg = err instanceof ApiError ? err.message : fallbackMessage;
@@ -1957,9 +2348,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const loadAdminStoreWithToken = useCallback(
     async (token: string) => {
-      const [store, payCfg] = await Promise.all([
+      const [store, meRes, payCfg, reportsRes] = await Promise.all([
         apiClient.fetchAdminStore(token),
+        apiClient.fetchAdminMe(token).catch(() => null),
         apiClient.fetchPaymentGatewayReadiness(token).catch(() => null),
+        apiClient.fetchAdminReports(token).catch(() => null),
       ]);
       setProducts(store.products);
       setCategories(store.categories);
@@ -1976,8 +2369,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setPurchaseEntries(store.purchaseEntries ?? []);
       setStockMovements(store.stockMovements ?? []);
       setReturnRecords(store.returnRecords ?? []);
+      if (meRes) {
+        setAdminActor(meRes.user);
+        setAdminPermissions(meRes.permissions);
+        if (checkAdminPermission(meRes.permissions, 'rbac.manage')) {
+          const usersRes = await apiClient.fetchAdminUsers(token).catch(() => null);
+          if (usersRes) {
+            setAdminUsers(usersRes.users);
+            setRolePermissions(usersRes.rolePermissions);
+          }
+        } else {
+          setAdminUsers([]);
+        }
+        if (checkAdminPermission(meRes.permissions, 'audit.view')) {
+          const logsRes = await apiClient
+            .fetchAuditLogs(token, { page: 1, pageSize: 25 })
+            .catch(() => null);
+          if (logsRes) setAuditLogsPage(logsRes);
+        } else {
+          setAuditLogsPage(null);
+        }
+      }
       if (payCfg) {
         setGatewayReadiness(payCfg.readiness);
+      }
+      if (reportsRes) {
+        setAdminReports(reportsRes);
       }
     },
     [normalizeSettings]
@@ -1994,10 +2411,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         comment: string;
         skinType?: string;
         orderId?: string;
+        customerPhone?: string;
+        images?: string[];
       }
     ): Promise<ReviewMutationResult> => {
       try {
-        const res = await apiClient.submitProductReview(productId, payload);
+        const res = await apiClient.submitProductReview(productId, {
+          ...payload,
+          customerPhone: payload.customerPhone ?? activeCustomer?.phone,
+          customerId: activeCustomer?.id,
+        });
         setReviews((prev) => [res.review, ...prev.filter((r) => r.id !== res.review.id)]);
         void refreshCatalog();
         showToast('Thank you! Your review has been published.', 'success');
@@ -2008,7 +2431,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: msg };
       }
     },
-    [refreshCatalog, showToast]
+    [activeCustomer?.id, activeCustomer?.phone, refreshCatalog, showToast]
   );
 
   const moderateReview = useCallback(
@@ -2056,11 +2479,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, [adminToken, loadAdminStoreWithToken, handleAdminError, showToast]);
 
+  const refreshAdminReports = useCallback(async () => {
+    if (!adminToken) return;
+    try {
+      const reports = await apiClient.fetchAdminReports(adminToken);
+      setAdminReports(reports);
+    } catch (err) {
+      handleAdminError(err, 'Could not load reports.');
+    }
+  }, [adminToken, handleAdminError]);
+
+  const refreshAuditLogs = useCallback(
+    async (params?: {
+      category?: AuditCategory | 'all';
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }) => {
+      if (!adminToken) return;
+      try {
+        const page = await apiClient.fetchAuditLogs(adminToken, params);
+        setAuditLogsPage(page);
+      } catch (err) {
+        handleAdminError(err, 'Could not load audit logs.');
+      }
+    },
+    [adminToken, handleAdminError]
+  );
+
   const bootstrapAdmin = useCallback(
     async (passcode: string) => {
       try {
         const res = await apiClient.bootstrapAdmin(passcode);
         setAdminToken(res.token);
+        if (res.user) setAdminActor(res.user);
+        if (res.permissions) setAdminPermissions(res.permissions);
         await Promise.all([refreshAdminStatus(), loadAdminStoreWithToken(res.token)]);
         showToast('Owner passcode set and portal unlocked', 'success');
         return { ok: true };
@@ -2078,8 +2531,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await apiClient.loginAdmin(passcode);
         setAdminToken(res.token);
+        if (res.user) setAdminActor(res.user);
+        if (res.permissions) setAdminPermissions(res.permissions);
         await loadAdminStoreWithToken(res.token);
-        showToast('Signed in to Owner Dashboard', 'success');
+        showToast('Signed in to Admin Dashboard', 'success');
         return { ok: true };
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : 'Incorrect owner passcode.';
@@ -2090,8 +2545,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [loadAdminStoreWithToken, showToast]
   );
 
+  const loginAdminWithEmail = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const res = await apiClient.loginAdminWithEmail(email, password);
+        setAdminToken(res.token);
+        setAdminActor(res.user);
+        setAdminPermissions(res.permissions);
+        await loadAdminStoreWithToken(res.token);
+        showToast(`Signed in as ${res.user.name} (${res.user.role})`, 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Invalid staff credentials.';
+        showToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+    },
+    [loadAdminStoreWithToken, showToast]
+  );
+
   const logoutAdmin = useCallback(() => {
     setAdminToken(null);
+    setAdminActor(null);
+    setAdminPermissions([]);
+    setAdminUsers([]);
+    setAdminReports(null);
+    setAuditLogsPage(null);
     setOrders([]);
     setCustomers([]);
     setInventoryBatches([]);
@@ -2099,8 +2578,98 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setStockMovements([]);
     setReturnRecords([]);
     void refreshCatalog();
-    showToast('Signed out of Owner Dashboard');
+    showToast('Signed out of Admin Dashboard');
   }, [refreshCatalog, showToast]);
+
+  const updateCustomerStatus = useCallback(
+    async (customerId: string, accountStatus: CustomerAccountStatus): Promise<boolean> => {
+      if (!adminToken) return false;
+      try {
+        const res = await apiClient.updateCustomerAccountStatus(
+          adminToken,
+          customerId,
+          accountStatus
+        );
+        setCustomers((prev) =>
+          prev.map((c) => (c.id === customerId ? res.customer : c))
+        );
+        showToast(`Customer status set to "${accountStatus}"`, 'success');
+        return true;
+      } catch (err) {
+        handleAdminError(err, 'Failed to update customer account status.');
+        return false;
+      }
+    },
+    [adminToken, handleAdminError, showToast]
+  );
+
+  const upsertAdminUser = useCallback(
+    async (payload: {
+      id?: string;
+      name: string;
+      email: string;
+      role: AdminRole;
+      active: boolean;
+      password?: string;
+      customPermissions?: AdminPermissionKey[];
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!adminToken) return { ok: false, error: 'Admin session required.' };
+      try {
+        await apiClient.saveAdminUser(adminToken, payload);
+        const usersRes = await apiClient.fetchAdminUsers(adminToken);
+        setAdminUsers(usersRes.users);
+        setRolePermissions(usersRes.rolePermissions);
+        showToast(`Saved staff account for ${payload.name}`, 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to save staff account.';
+        handleAdminError(err, msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [adminToken, handleAdminError, showToast]
+  );
+
+  const deleteAdminUser = useCallback(
+    async (userId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!adminToken) return { ok: false, error: 'Admin session required.' };
+      try {
+        await apiClient.deleteAdminUser(adminToken, userId);
+        setAdminUsers((prev) => prev.filter((u) => u.id !== userId));
+        showToast('Staff account removed');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to remove staff account.';
+        handleAdminError(err, msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [adminToken, handleAdminError, showToast]
+  );
+
+  const saveRolePermissions = useCallback(
+    async (
+      nextPermissions: Partial<Record<AdminRole, AdminPermissionKey[]>>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!adminToken) return { ok: false, error: 'Admin session required.' };
+      try {
+        const res = await apiClient.updateRolePermissions(adminToken, nextPermissions);
+        setRolePermissions(res.rolePermissions);
+        const meRes = await apiClient.fetchAdminMe(adminToken).catch(() => null);
+        if (meRes) {
+          setAdminActor(meRes.user);
+          setAdminPermissions(meRes.permissions);
+        }
+        showToast('Role permissions updated', 'success');
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Failed to update role permissions.';
+        handleAdminError(err, msg);
+        return { ok: false, error: msg };
+      }
+    },
+    [adminToken, handleAdminError, showToast]
+  );
 
   const upsertProduct = useCallback(
     async (product: Product): Promise<ProductMutationResult> => {
@@ -2748,7 +3317,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       fileName: string;
       contentType: 'image/jpeg' | 'image/png' | 'image/webp';
       sizeBytes: number;
-      folder?: 'products' | 'categories' | 'brands' | 'skin-types' | 'skin-concerns' | 'banners';
+      folder?:
+        | 'products'
+        | 'categories'
+        | 'brands'
+        | 'skin-types'
+        | 'skin-concerns'
+        | 'banners'
+        | 'branding'
+        | 'pages';
     }): Promise<MediaPresignResponse | null> => {
       if (!adminToken) return null;
       try {
@@ -2813,9 +3390,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     reviews,
     activeReviews,
     settings,
-    locale,
+    locale: effectiveLocale,
+    banglaEnabled,
     setLocale,
     t,
+    themePreviewColors,
+    setThemePreviewColors,
     cart,
     hydratedCart,
     cartCount,
@@ -2828,11 +3408,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSelectedDeliveryZone,
     revalidateCart,
     wishlist,
+    recentlyViewedIds,
+    recentlyViewedProducts,
+    trackProductView,
     activeCustomer,
     isAccountOpen,
     setIsAccountOpen,
     signInCustomer,
     registerCustomer,
+    updateCustomerProfile,
+    requestPasswordReset,
+    confirmPasswordReset,
     saveCustomerAddress,
     deleteCustomerAddress,
     signOutCustomer,
@@ -2898,13 +3484,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     moderateReview,
     deleteReview,
     isAdminAuthenticated: Boolean(adminToken),
+    adminActor,
+    adminPermissions,
+    hasAdminPermission,
+    adminUsers,
+    rolePermissions,
+    adminReports,
+    auditLogsPage,
     adminStatus,
     gatewayReadiness,
     refreshAdminStatus,
     refreshAdminStore,
+    refreshAdminReports,
+    refreshAuditLogs,
     bootstrapAdmin,
     loginAdmin,
+    loginAdminWithEmail,
     logoutAdmin,
+    updateCustomerStatus,
+    upsertAdminUser,
+    deleteAdminUser,
+    saveRolePermissions,
     upsertProduct,
     deleteProduct,
     upsertCategory,

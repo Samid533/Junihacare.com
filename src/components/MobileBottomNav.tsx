@@ -28,7 +28,7 @@ export function MobileBottomNav() {
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E9A3BD]/40 bg-[#FFF9F5]/95 px-2 py-1 backdrop-blur-md md:hidden"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-[#E9A3BD]/40 bg-[var(--jc-header-bg)]/95 px-2 py-1 backdrop-blur-md md:hidden"
     >
       <div
         className={`mx-auto grid max-w-md gap-1 ${
@@ -39,7 +39,9 @@ export function MobileBottomNav() {
           type="button"
           onClick={() => navigateToView('home')}
           className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition-colors ${
-            isHomeActive ? 'font-semibold text-[var(--jc-accent)]' : 'text-[#57243F]'
+            isHomeActive
+              ? 'font-semibold text-[var(--jc-accent)]'
+              : 'text-[var(--jc-heading)]'
           }`}
         >
           <Home className="h-4 w-4" aria-hidden="true" />
@@ -50,7 +52,9 @@ export function MobileBottomNav() {
           type="button"
           onClick={openCatalogView}
           className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition-colors ${
-            isShopActive ? 'font-semibold text-[var(--jc-accent)]' : 'text-[#57243F]'
+            isShopActive
+              ? 'font-semibold text-[var(--jc-accent)]'
+              : 'text-[var(--jc-heading)]'
           }`}
         >
           <Sparkles className="h-4 w-4" aria-hidden="true" />
@@ -62,7 +66,9 @@ export function MobileBottomNav() {
             type="button"
             onClick={openWishlistView}
             className={`relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium transition-colors ${
-              isWishlistActive ? 'font-semibold text-[var(--jc-accent)]' : 'text-[#57243F]'
+              isWishlistActive
+                ? 'font-semibold text-[var(--jc-accent)]'
+                : 'text-[var(--jc-heading)]'
             }`}
           >
             <div className="relative">
@@ -71,7 +77,7 @@ export function MobileBottomNav() {
                 aria-hidden="true"
               />
               {wishlist.length > 0 && (
-                <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F8DDE9] px-1 text-[9px] font-bold text-[#57243F] tabular-nums">
+                <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--jc-accent-wash)] px-1 text-[9px] font-bold text-[var(--jc-heading)] tabular-nums">
                   {wishlist.length}
                 </span>
               )}
@@ -83,12 +89,12 @@ export function MobileBottomNav() {
         <button
           type="button"
           onClick={() => setIsCartOpen(true)}
-          className="relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-[#57243F] transition-colors hover:text-[var(--jc-accent)]"
+          className="relative flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-[var(--jc-heading)] transition-colors hover:text-[var(--jc-accent)]"
         >
           <div className="relative">
             <ShoppingBag className="h-4 w-4" aria-hidden="true" />
             {cartCount > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--jc-accent)] px-1 text-[9px] font-bold text-white tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--jc-btn-bg)] px-1 text-[9px] font-bold text-[var(--jc-btn-text)] tabular-nums">
                 {cartCount}
               </span>
             )}
@@ -99,7 +105,7 @@ export function MobileBottomNav() {
         <button
           type="button"
           onClick={() => setIsAccountOpen(true)}
-          className="flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-[#57243F] transition-colors hover:text-[var(--jc-accent)]"
+          className="flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium text-[var(--jc-heading)] transition-colors hover:text-[var(--jc-accent)]"
         >
           <User className="h-4 w-4" aria-hidden="true" />
           <span>{activeCustomer ? activeCustomer.fullName.split(' ')[0] : t.nav.account}</span>
