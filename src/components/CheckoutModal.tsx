@@ -139,11 +139,25 @@ export function CheckoutModal() {
     [availablePaymentOptions, selectedPaymentKey]
   );
 
-  // Revalidate cart prices, stock, promo, and delivery fee on open or zone/promo change
+  const validPhoneForValidation = isValidBangladeshPhone(phone) ? phone.trim() : undefined;
+
+  // Revalidate cart prices, stock, promo, and delivery fee on open or zone/promo/phone change
   useEffect(() => {
     if (!isCheckoutOpen || confirmedOrder) return;
-    void revalidateCart(appliedPromoCode || undefined, deliveryZone);
-  }, [isCheckoutOpen, confirmedOrder, appliedPromoCode, deliveryZone, revalidateCart]);
+    void revalidateCart(
+      appliedPromoCode || undefined,
+      deliveryZone,
+      undefined,
+      validPhoneForValidation
+    );
+  }, [
+    isCheckoutOpen,
+    confirmedOrder,
+    appliedPromoCode,
+    deliveryZone,
+    validPhoneForValidation,
+    revalidateCart,
+  ]);
 
   const savedAddressOptions = useMemo<SavedCustomerAddress[]>(() => {
     if (!activeCustomer) return [];
@@ -230,17 +244,6 @@ export function CheckoutModal() {
   const deliveryFeeBdt = deliveryQuote.feeBdt;
   const totalBdt = netSubtotal + deliveryFeeBdt;
 
-  if (!isCheckoutOpen) return null;
-
-  const closeModal = () => {
-    setIsCheckoutOpen(false);
-    setConfirmedOrder(null);
-    setPendingSandboxSession(null);
-    setGatewayStatusMessage('');
-    setFormError('');
-    idempotencyKeyRef.current = createCheckoutIdempotencyKey();
-  };
-
   useEffect(() => {
     if (!appliedPromoCode || !cartValidation) return;
     if (cartValidation.appliedPromoCode === appliedPromoCode && cartValidation.promoDiscountBdt > 0) {
@@ -258,40 +261,72 @@ export function CheckoutModal() {
     }
   }, [appliedPromoCode, cartValidation]);
 
+  if (!isCheckoutOpen) return null;
+
+  const closeModal = () => {
+    setIsCheckoutOpen(false);
+    setConfirmedOrder(null);
+    setPendingSandboxSession(null);
+    setGatewayStatusMessage('');
+    setFormError('');
+    idempotencyKeyRef.current = createCheckoutIdempotencyKey();
+  };
+
   const handleApplyPromo = async () => {
     const cleaned = promoInput.trim().toUpperCase();
     if (!cleaned) {
       setAppliedPromoCode('');
       setPromoFeedback(null);
-      await revalidateCart(undefined, deliveryZone);
+      await revalidateCart(undefined, deliveryZone, undefined, validPhoneForValidation);
       return;
     }
 
-    const clientCheck = validatePromo(cleaned);
-    if (!clientCheck.valid) {
-      setAppliedPromoCode('');
-      setPromoFeedback({ ok: false, text: clientCheck.message });
-      await revalidateCart(undefined, deliveryZone);
-      return;
-    }
+    const serverValidation = await revalidateCart(
+      cleaned,
+      deliveryZone,
+      undefined,
+      validPhoneForValidation
+    );
+    if (serverValidation) {
+      if (serverValidation.promoValid === false || serverValidation.promoDiscountBdt <= 0) {
+        setAppliedPromoCode('');
+        setPromoFeedback({
+          ok: false,
+          text: serverValidation.promoMessage || 'Coupon is not eligible for this order.',
+        });
+        return;
+      }
 
-    const serverValidation = await revalidateCart(cleaned, deliveryZone);
-    if (serverValidation && serverValidation.promoValid === false) {
-      setAppliedPromoCode('');
+      setAppliedPromoCode(cleaned);
       setPromoFeedback({
-        ok: false,
-        text: serverValidation.promoMessage || clientCheck.message || 'Coupon is not eligible.',
+        ok: true,
+        text:
+          serverValidation.promoMessage ||
+          `${cleaned} applied (-${formatBdt(serverValidation.promoDiscountBdt)})`,
       });
       return;
     }
 
+    // Fallback to client evaluation only if server revalidation is unreachable
+    const clientCheck = validatePromo(cleaned);
+    if (!clientCheck.valid) {
+      setAppliedPromoCode('');
+      setPromoFeedback({ ok: false, text: clientCheck.message });
+      return;
+    }
+
     setAppliedPromoCode(cleaned);
-    const appliedAmount = serverValidation?.promoDiscountBdt ?? clientCheck.discountBdt;
     setPromoFeedback({
       ok: true,
-      text:
-        serverValidation?.promoMessage || `${cleaned} applied (-${formatBdt(appliedAmount)})`,
+      text: clientCheck.message || `${cleaned} applied (-${formatBdt(clientCheck.discountBdt)})`,
     });
+  };
+
+  const handleRemovePromo = async () => {
+    setPromoInput('');
+    setAppliedPromoCode('');
+    setPromoFeedback(null);
+    await revalidateCart(undefined, deliveryZone, undefined, validPhoneForValidation);
   };
 
   const startOnlinePaymentSession = async (
@@ -419,7 +454,9 @@ export function CheckoutModal() {
       // Server-side revalidation before order creation
       const latestValidation = await revalidateCart(
         appliedPromoCode || undefined,
-        deliveryZone
+        deliveryZone,
+        undefined,
+        validPhoneForValidation
       );
       if (latestValidation && latestValidation.items.length === 0) {
         setFormError(
@@ -1182,6 +1219,15 @@ export function CheckoutModal() {
                     >
                       Apply
                     </button>
+                    {appliedPromoCode && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemovePromo()}
+                        className="min-h-[40px] rounded-lg border border-[#E9DCE2] px-2.5 text-xs font-medium text-[#754C62] hover:bg-[#F2F0F1] hover:text-[#57243F]"
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                   {promoFeedback && (
                     <p

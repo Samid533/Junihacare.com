@@ -3072,6 +3072,115 @@ describe('Juniha Care /api/v1 Modular Monolith REST API', () => {
     expect(catCreated.category.seoTitle).toBe('Korean Essences BD');
     expect(catCreated.category.seoTitleBn).toBe('কোরিয়ান এসেন্স');
   });
+
+  it('prevents spoofed verified-purchase reviews on cancelled orders and enforces combo schema dates/units', async () => {
+    const srv = await startTestServer();
+    cleanups.push(srv.close);
+
+    // Bootstrap admin
+    const bootRes = await fetch(`${srv.baseUrl}/api/v1/admin/bootstrap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'VerifyCombo#2026' }),
+    });
+    expect(bootRes.status).toBe(201);
+    const { token } = (await bootRes.json()) as { token: string };
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    // Place and cancel an order
+    const orderRes = await fetch(`${srv.baseUrl}/api/v1/orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 },
+        ],
+        customer: {
+          fullName: 'Cancelled Buyer',
+          phone: '01788990011',
+          deliveryZone: 'Inside Dhaka',
+          areaOrDistrict: 'Banani',
+          streetAddress: 'Road 7, Block F, Banani',
+        },
+        paymentMethod: 'Cash on Delivery',
+      }),
+    });
+    expect(orderRes.status).toBe(201);
+    const { order } = (await orderRes.json()) as { order: { id: string } };
+
+    const cancelRes = await fetch(
+      `${srv.baseUrl}/api/v1/admin/orders/${encodeURIComponent(order.id)}/status`,
+      {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ status: 'Cancelled' }),
+      }
+    );
+    expect(cancelRes.status).toBe(200);
+
+    // Submitting a review referencing the cancelled order AND attempting to inject verifiedPurchase: true must NOT mark verifiedPurchase
+    const reviewRes = await fetch(
+      `${srv.baseUrl}/api/v1/products/prod-rose-niacinamide-serum/reviews`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorName: 'Cancelled Buyer',
+          rating: 5,
+          comment: 'Trying to mark verified purchase on a cancelled order.',
+          orderId: order.id,
+          customerPhone: '01788990011',
+          verifiedPurchase: true,
+        }),
+      }
+    );
+    expect(reviewRes.status).toBe(201);
+    const reviewJson = (await reviewRes.json()) as { review: { verifiedPurchase: boolean } };
+    expect(reviewJson.review.verifiedPurchase).toBe(false);
+
+    // Combo API rejects inverted start/expiry dates
+    const badComboRes = await fetch(`${srv.baseUrl}/api/v1/admin/combos`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: 'combo-bad-window',
+        title: 'Bad Window Combo',
+        titleBn: 'খারাপ তারিখ',
+        subtitle: '2x Serum',
+        items: [
+          { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 2 },
+        ],
+        bundlePriceBdt: 3600,
+        startsAt: '2026-12-25',
+        expiresAt: '2026-12-10',
+        active: true,
+      }),
+    });
+    expect(badComboRes.status).toBe(400);
+
+    // Combo API accepts valid 2-pack combo
+    const goodComboRes = await fetch(`${srv.baseUrl}/api/v1/admin/combos`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        id: 'combo-valid-twopack',
+        title: 'Anua Serum Twin Pack',
+        titleBn: 'আনুয়া ট্যুইন প্যাক',
+        subtitle: '2x Rose Niacinamide Serum',
+        items: [
+          { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 2 },
+        ],
+        bundlePriceBdt: 3800,
+        startsAt: '2026-01-01',
+        expiresAt: '2026-12-31',
+        active: true,
+      }),
+    });
+    expect(goodComboRes.status).toBe(200);
+  });
 });
 
 

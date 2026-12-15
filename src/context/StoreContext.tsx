@@ -21,7 +21,6 @@ import {
   PaymentGatewayReadinessResponse,
 } from '../services/apiClient';
 import {
-  calculatePromoDiscount,
   PlaceOrderInput,
   storeRepository,
 } from '../services/repository';
@@ -78,6 +77,7 @@ import {
 import {
   buildComboCartAdditions,
   computeComboSavingsForCart,
+  evaluatePromoCode,
   isDateWindowActive,
 } from '../utils/promoHelpers';
 import {
@@ -299,7 +299,8 @@ interface StoreContextValue {
   revalidateCart: (
     promoCode?: string,
     zoneOverride?: string,
-    itemsOverride?: CartItem[]
+    itemsOverride?: CartItem[],
+    customerPhoneOverride?: string
   ) => Promise<CartValidationResult | null>;
   wishlist: string[];
   recentlyViewedIds: string[];
@@ -416,7 +417,12 @@ interface StoreContextValue {
     phone: string,
     reason: string
   ) => Promise<AsyncOrderResult>;
-  validatePromo: (code: string) => ReturnType<typeof calculatePromoDiscount>;
+  validatePromo: (code: string) => {
+    valid: boolean;
+    discountBdt: number;
+    message: string;
+    promo?: PromoCode;
+  };
   submitProductReview: (
     productId: string,
     payload: {
@@ -1957,17 +1963,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (
       promoCode?: string,
       zoneOverride?: string,
-      itemsOverride?: CartItem[]
+      itemsOverride?: CartItem[],
+      customerPhoneOverride?: string
     ): Promise<CartValidationResult | null> => {
       const targetItems = itemsOverride ?? cartRef.current;
       const targetZone = zoneOverride ?? selectedDeliveryZone;
+      const targetPhone = customerPhoneOverride?.trim() || activeCustomer?.phone;
       setIsValidatingCart(true);
       try {
         const res = await apiClient.validateCart({
           items: targetItems,
           promoCode,
           deliveryZone: targetZone,
-          customerPhone: activeCustomer?.phone,
+          customerPhone: targetPhone,
           customerId: activeCustomer?.id,
         });
         setCartValidation(res.validation);
@@ -2166,8 +2174,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const validatePromo = useCallback(
-    (code: string) => calculatePromoDiscount(promos, code, cartSubtotalBdt),
-    [promos, cartSubtotalBdt]
+    (code: string) => {
+      const cleaned = code.trim().toUpperCase();
+      if (!cleaned) {
+        return { valid: false, discountBdt: 0, message: 'Enter a promo code.' };
+      }
+      const lines = hydratedCart.map((entry) => ({
+        productId: entry.product.id,
+        categoryId: entry.product.categoryId,
+        categoryIds: entry.product.categoryIds,
+        lineTotalBdt: entry.lineTotalBdt,
+      }));
+      const subtotalAfterComboBdt = Math.max(0, cartSubtotalBdt - comboSavingsBdt);
+      const evaluation = evaluatePromoCode({
+        rawCode: cleaned,
+        promos,
+        lines,
+        subtotalAfterComboBdt,
+      });
+      return {
+        valid: evaluation.valid,
+        discountBdt: evaluation.discountBdt,
+        message: evaluation.message ?? '',
+        promo: evaluation.valid
+          ? promos.find((p) => p.code.trim().toUpperCase() === cleaned)
+          : undefined,
+      };
+    },
+    [promos, hydratedCart, cartSubtotalBdt, comboSavingsBdt]
   );
 
   const placeOrder = useCallback(

@@ -28,7 +28,12 @@ import {
   productMatchesSkinConcern,
   productMatchesSkinType,
 } from '../utils/skinTaxonomyHelpers';
-import { getStartingPriceInfo } from '../utils/productHelpers';
+import {
+  getProductVariantOrDefault,
+  getStartingPriceInfo,
+  getTotalProductStock,
+  productUsesVariants,
+} from '../utils/productHelpers';
 import {
   getBannersForPosition,
   isSafeNavigationHref,
@@ -2124,7 +2129,9 @@ export function WishlistPage() {
   const handleMoveToCart = (productId: string) => {
     const product = activeProducts.find((p) => p.id === productId);
     if (!product) return;
-    const inStockVariant = product.variants.find((v) => v.stock > 0) ?? product.variants[0];
+    const inStockVariant = productUsesVariants(product)
+      ? product.variants.find((v) => v.stock > 0) ?? product.variants[0]
+      : getProductVariantOrDefault(product)?.variant;
     if (!inStockVariant || inStockVariant.stock <= 0) return;
     const added = addToCart(product.id, inStockVariant.id, 1);
     if (added) {
@@ -2195,7 +2202,7 @@ export function WishlistPage() {
       ) : (
         <div className="mt-7 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 lg:gap-8">
           {savedProducts.map((product) => {
-            const hasInStock = product.variants.some((v) => v.stock > 0);
+            const hasInStock = getTotalProductStock(product) > 0;
             return (
               <div key={product.id} className="flex flex-col gap-2">
                 <ProductCard product={product} />

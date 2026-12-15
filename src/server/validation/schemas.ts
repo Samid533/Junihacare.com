@@ -310,28 +310,50 @@ export const TaxonomyAssignProductsSchema = z.object({
   productIds: z.array(z.string().trim().min(1).max(100)).max(500),
 });
 
-export const ComboInputSchema = z.object({
-  id: z.string().min(1).max(80),
-  title: z.string().trim().min(2).max(120),
-  titleBn: z.string().trim().max(120),
-  subtitle: z.string().trim().min(2).max(240),
-  description: z.string().trim().max(800).optional(),
-  imageUrl: safeMediaUrlSchema.optional(),
-  items: z
-    .array(
-      z.object({
-        productId: z.string().min(1),
-        variantId: z.string().min(1),
-        quantity: z.number().int().min(1).max(20).optional(),
-      })
-    )
-    .min(2)
-    .max(8),
-  bundlePriceBdt: z.number().int().positive().max(500000),
-  startsAt: z.string().trim().max(40).optional(),
-  expiresAt: z.string().trim().max(40).optional(),
-  active: z.boolean(),
-});
+export const ComboInputSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    title: z.string().trim().min(2).max(120),
+    titleBn: z.string().trim().max(120),
+    subtitle: z.string().trim().min(2).max(240),
+    description: z.string().trim().max(800).optional(),
+    imageUrl: safeMediaUrlSchema.optional(),
+    items: z
+      .array(
+        z.object({
+          productId: z.string().min(1),
+          variantId: z.string().min(1),
+          quantity: z.number().int().min(1).max(20).optional(),
+        })
+      )
+      .min(1)
+      .max(8),
+    bundlePriceBdt: z.number().int().positive().max(500000),
+    startsAt: z.string().trim().max(40).optional(),
+    expiresAt: z.string().trim().max(40).optional(),
+    active: z.boolean(),
+  })
+  .superRefine((data, ctx) => {
+    const totalUnits = data.items.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
+    if (totalUnits < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: 'A combo offer must include at least 2 total product units.',
+      });
+    }
+    if (data.startsAt && data.expiresAt) {
+      const s = Date.parse(data.startsAt);
+      const e = Date.parse(data.expiresAt);
+      if (!Number.isNaN(s) && !Number.isNaN(e) && s > e) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expiresAt'],
+          message: 'Combo expiry date must be on or after the start date.',
+        });
+      }
+    }
+  });
 
 export const PromoInputSchema = z
   .object({

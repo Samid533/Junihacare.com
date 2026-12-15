@@ -3,7 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import { ComboItem, ComboOffer, PromoCode } from '../types/store';
 import { formatBdt, formatShortDate } from '../utils/format';
-import { getProductVariantOrDefault } from '../utils/productHelpers';
+import { getProductVariantOrDefault, productUsesVariants } from '../utils/productHelpers';
 import { evaluateComboOffer } from '../utils/promoHelpers';
 import { AdminConfirmDialog } from './AdminConfirmDialog';
 
@@ -116,9 +116,17 @@ export function AdminPromosCombosManager({ mode }: AdminPromosCombosManagerProps
   const handleSavePromo = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedCode = promoForm.code.trim().toUpperCase();
-    if (cleanedCode.length < 3) {
-      showToast('Coupon code must be at least 3 characters.', 'error');
+    if (cleanedCode.length < 2) {
+      showToast('Coupon code must be at least 2 characters.', 'error');
       return;
+    }
+    if (promoForm.startsAt?.trim() && promoForm.expiresAt?.trim()) {
+      const s = Date.parse(promoForm.startsAt.trim());
+      const exp = Date.parse(promoForm.expiresAt.trim());
+      if (!Number.isNaN(s) && !Number.isNaN(exp) && s > exp) {
+        showToast('Coupon expiry date must be on or after the start date.', 'error');
+        return;
+      }
     }
     setIsBusy(true);
     try {
@@ -184,17 +192,23 @@ export function AdminPromosCombosManager({ mode }: AdminPromosCombosManagerProps
     setComboExpiresAt('');
     setComboActive(true);
     const first = products[0];
-    setComboItems(
-      first
-        ? [
-            {
-              productId: first.id,
-              variantId: first.variants[0]?.id ?? 'default',
-              quantity: 1,
-            },
-          ]
-        : []
-    );
+    const second = products[1];
+    const nextList: ComboItem[] = [];
+    if (first) {
+      nextList.push({
+        productId: first.id,
+        variantId: productUsesVariants(first) ? first.variants[0]?.id ?? 'default' : 'default',
+        quantity: second ? 1 : 2,
+      });
+    }
+    if (second && second.id !== first?.id) {
+      nextList.push({
+        productId: second.id,
+        variantId: productUsesVariants(second) ? second.variants[0]?.id ?? 'default' : 'default',
+        quantity: 1,
+      });
+    }
+    setComboItems(nextList);
   };
 
   const handleEditCombo = (combo: ComboOffer) => {
@@ -250,9 +264,18 @@ export function AdminPromosCombosManager({ mode }: AdminPromosCombosManagerProps
       showToast('Enter a combo bundle title.', 'error');
       return;
     }
-    if (comboItems.length === 0) {
-      showToast('Add at least one product to the combo bundle.', 'error');
+    const totalUnits = comboItems.reduce((sum, ci) => sum + Math.max(1, ci.quantity ?? 1), 0);
+    if (comboItems.length === 0 || totalUnits < 2) {
+      showToast('A combo bundle must include at least 2 total units.', 'error');
       return;
+    }
+    if (comboStartsAt.trim() && comboExpiresAt.trim()) {
+      const s = Date.parse(comboStartsAt.trim());
+      const exp = Date.parse(comboExpiresAt.trim());
+      if (!Number.isNaN(s) && !Number.isNaN(exp) && s > exp) {
+        showToast('Combo expiry date must be on or after the start date.', 'error');
+        return;
+      }
     }
     setIsBusy(true);
     try {
@@ -914,11 +937,17 @@ export function AdminPromosCombosManager({ mode }: AdminPromosCombosManagerProps
                     }
                     className="col-span-3 min-h-[34px] rounded border border-[#E9DCE2] bg-white px-1.5 text-[11px]"
                   >
-                    {(selectedProd?.variants ?? []).map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
+                    {selectedProd && productUsesVariants(selectedProd) ? (
+                      selectedProd.variants.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="default">
+                        {selectedProd?.weightLabel?.trim() || 'Standard Single Unit'}
                       </option>
-                    ))}
+                    )}
                   </select>
 
                   <input

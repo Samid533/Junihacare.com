@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { MemoryStoreRepository } from '../src/server/repositories/storeRepository.ts';
 import { createOrderService } from '../src/server/services/orderService.ts';
 import { createPaymentService } from '../src/server/services/paymentService.ts';
+import { ComboInputSchema } from '../src/server/validation/schemas.ts';
 import { DEFAULT_PAYMENT_SETTINGS } from '../src/utils/paymentHelpers.ts';
+import {
+  getProductVariantOrDefault,
+  getTotalProductStock,
+} from '../src/utils/productHelpers.ts';
+import {
+  buildComboCartAdditions,
+  evaluatePromoCode,
+} from '../src/utils/promoHelpers.ts';
 
 describe('OrderService (Modular Monolith Business Logic)', () => {
   it('computes combo savings, promo discount, free delivery threshold, and deducts stock atomically', async () => {
@@ -814,6 +823,130 @@ describe('OrderService (Modular Monolith Business Logic)', () => {
         .products.find((p) => p.id === 'prod-cosrx-snail-essence')
         ?.variants.find((v) => v.id === 'var-cosrx-100ml')?.stock ?? -1;
     expect(cosrxAfter).toBe(cosrxBefore - 2);
+  });
+
+  it('validates combo date windows, allows 2-pack single-SKU combos, and blocks out-of-stock combos', () => {
+    const repo = new MemoryStoreRepository();
+    const state = repo.read();
+
+    const invalidDateCombo = ComboInputSchema.safeParse({
+      id: 'combo-bad-dates',
+      title: 'Invalid Date Bundle',
+      titleBn: 'ভুল তারিখ',
+      subtitle: '2x Serum',
+      items: [
+        { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 2 },
+      ],
+      bundlePriceBdt: 3600,
+      startsAt: '2026-12-20',
+      expiresAt: '2026-12-10',
+      active: true,
+    });
+    expect(invalidDateCombo.success).toBe(false);
+
+    const singleUnitCombo = ComboInputSchema.safeParse({
+      id: 'combo-single-unit',
+      title: 'Single Unit',
+      titleBn: 'একক',
+      subtitle: 'Only 1',
+      items: [
+        { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 1 },
+      ],
+      bundlePriceBdt: 1900,
+      active: true,
+    });
+    expect(singleUnitCombo.success).toBe(false);
+
+    const twoPackCombo = ComboInputSchema.safeParse({
+      id: 'combo-two-pack',
+      title: 'Serum Twin Pack',
+      titleBn: 'ট্যুইন প্যাক',
+      subtitle: '2x Serum',
+      items: [
+        { productId: 'prod-rose-niacinamide-serum', variantId: 'var-anua-30ml', quantity: 2 },
+      ],
+      bundlePriceBdt: 3600,
+      startsAt: '2026-01-01',
+      expiresAt: '2026-12-31',
+      active: true,
+    });
+    expect(twoPackCombo.success).toBe(true);
+
+    // Underlying product only has 2 in stock (Ordinary Glycolic); combo needing 3 must fail
+    const shortCombo = buildComboCartAdditions(
+      {
+        id: 'combo-oversubscribed',
+        title: 'Triple Glycolic',
+        titleBn: 'ট্রিপল গ্লাইকোলিক',
+        subtitle: '3x Toner',
+        items: [
+          { productId: 'prod-ordinary-glycolic', variantId: 'var-ord-240ml', quantity: 3 },
+        ],
+        bundlePriceBdt: 4800,
+        active: true,
+      },
+      state.products
+    );
+    expect(shortCombo.ok).toBe(false);
+  });
+
+  it('resolves stock and variant for single-SKU wishlist products and checks category coupon caps', () => {
+    const singleSkuProduct = {
+      id: 'prod-single-balm',
+      slug: 'single-balm',
+      name: 'Barrier Cleansing Balm',
+      nameBn: 'ক্লিনজিং বাম',
+      brand: 'Beauty of Joseon',
+      category: 'Cleansers',
+      categoryId: 'cat-cleansers',
+      priceRangeLabel: '৳1,450',
+      regularPriceBdt: 1450,
+      shortSummary: 'Gentle oil-to-milk cleanser.',
+      description: 'Melts SPF effortlessly.',
+      benefits: ['Removes SPF'],
+      ingredients: ['Rice Bran'],
+      keyIngredients: ['Rice Bran Extract'],
+      howToUse: 'Massage onto dry skin.',
+      originCountry: 'South Korea',
+      skinTypes: ['All Skin' as const],
+      concerns: ['Sensitive' as const],
+      badge: 'New' as const,
+      featured: false,
+      active: true,
+      hasVariants: false,
+      stock: 4,
+      variants: [],
+      imageUrl: 'https://example.com/balm.jpg',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    expect(getTotalProductStock(singleSkuProduct)).toBe(4);
+    const resolved = getProductVariantOrDefault(singleSkuProduct);
+    expect(resolved?.variant.id).toBe('default');
+    expect(resolved?.variant.stock).toBe(4);
+
+    const promoResult = evaluatePromoCode({
+      rawCode: 'CLEAN25',
+      promos: [
+        {
+          code: 'CLEAN25',
+          description: '25% off cleansers up to 250 BDT',
+          discountType: 'percent',
+          discountValue: 25,
+          minOrderBdt: 1000,
+          maxDiscountBdt: 250,
+          allowedCategoryIds: ['cat-cleansers'],
+          active: true,
+        },
+      ],
+      lines: [
+        { productId: 'prod-single-balm', categoryId: 'cat-cleansers', lineTotalBdt: 1450 },
+        { productId: 'prod-serum', categoryId: 'cat-serums', lineTotalBdt: 2000 },
+      ],
+      subtotalAfterComboBdt: 3100,
+    });
+    expect(promoResult.valid).toBe(true);
+    expect(promoResult.discountBdt).toBe(250);
   });
 });
 

@@ -288,8 +288,8 @@ export function ProductDetailModal() {
       setReviewError('Please enter your name.');
       return;
     }
-    if (reviewComment.trim().length < 6) {
-      setReviewError('Please write at least a short sentence about your experience.');
+    if (reviewComment.trim().length < 10) {
+      setReviewError('Please write at least 10 characters about your experience.');
       return;
     }
     setIsSubmittingReview(true);
@@ -1062,7 +1062,7 @@ export function ProductDetailModal() {
                     <textarea
                       required
                       rows={3}
-                      minLength={6}
+                      minLength={10}
                       value={reviewComment}
                       onChange={(e) => setReviewComment(e.target.value)}
                       placeholder="Share texture, finish, or suitability notes..."
