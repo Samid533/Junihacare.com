@@ -165,11 +165,52 @@ export interface MediaPresignResponse {
   uploadInstructions: string;
 }
 
+const CSRF_COOKIE_NAME = 'jc_csrf';
+let pendingCsrfFetch: Promise<string | null> | null = null;
+
+function readCookieValue(name: string): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const cookies = document.cookie.split(';');
+  for (const part of cookies) {
+    const eqIndex = part.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = part.slice(0, eqIndex).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eqIndex + 1).trim());
+      } catch {
+        return part.slice(eqIndex + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+async function ensureCsrfToken(): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  const existing = readCookieValue(CSRF_COOKIE_NAME);
+  if (existing) return existing;
+  if (!pendingCsrfFetch) {
+    pendingCsrfFetch = fetch('/api/v1/csrf', { credentials: 'same-origin' })
+      .then(async (res) => {
+        if (!res.ok) return readCookieValue(CSRF_COOKIE_NAME);
+        const payload = (await res.json().catch(() => ({}))) as { csrfToken?: string };
+        return payload.csrfToken || readCookieValue(CSRF_COOKIE_NAME);
+      })
+      .catch(() => readCookieValue(CSRF_COOKIE_NAME))
+      .finally(() => {
+        pendingCsrfFetch = null;
+      });
+  }
+  return pendingCsrfFetch;
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   bearerToken?: string | null
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string> | undefined),
@@ -177,9 +218,22 @@ async function requestJson<T>(
   if (bearerToken) {
     headers.Authorization = `Bearer ${bearerToken}`;
   }
+  if (
+    typeof document !== 'undefined' &&
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    method !== 'OPTIONS' &&
+    !headers['X-CSRF-Token']
+  ) {
+    const csrfToken = await ensureCsrfToken();
+    if (csrfToken) {
+      headers['X-CSRF-Token'] = csrfToken;
+    }
+  }
 
   const res = await fetch(path, {
     ...options,
+    credentials: options.credentials ?? 'same-origin',
     headers,
   });
 
@@ -258,48 +312,69 @@ export const apiClient = {
     });
   },
 
-  getServerCart(params: {
-    guestSessionId?: string;
-    customerId?: string;
-    customerPhone?: string;
-    promoCode?: string;
-    deliveryZone?: string;
-  }): Promise<{ validation: CartValidationResult }> {
+  getServerCart(
+    params: {
+      guestSessionId?: string;
+      customerId?: string;
+      customerPhone?: string;
+      promoCode?: string;
+      deliveryZone?: string;
+    },
+    customerToken?: string | null
+  ): Promise<{ validation: CartValidationResult }> {
     const query = new URLSearchParams();
     if (params.guestSessionId) query.set('guestSessionId', params.guestSessionId);
     if (params.customerId) query.set('customerId', params.customerId);
     if (params.customerPhone) query.set('customerPhone', params.customerPhone);
     if (params.promoCode) query.set('promoCode', params.promoCode);
     if (params.deliveryZone) query.set('deliveryZone', params.deliveryZone);
-    return requestJson<{ validation: CartValidationResult }>(`/api/v1/cart?${query.toString()}`);
+    return requestJson<{ validation: CartValidationResult }>(
+      `/api/v1/cart?${query.toString()}`,
+      {},
+      customerToken
+    );
   },
 
-  saveServerCart(payload: {
-    items: CartItem[];
-    guestSessionId?: string;
-    customerId?: string;
-    customerPhone?: string;
-    promoCode?: string;
-    deliveryZone?: string;
-  }): Promise<{ validation: CartValidationResult }> {
-    return requestJson<{ validation: CartValidationResult }>('/api/v1/cart', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
+  saveServerCart(
+    payload: {
+      items: CartItem[];
+      guestSessionId?: string;
+      customerId?: string;
+      customerPhone?: string;
+      promoCode?: string;
+      deliveryZone?: string;
+    },
+    customerToken?: string | null
+  ): Promise<{ validation: CartValidationResult }> {
+    return requestJson<{ validation: CartValidationResult }>(
+      '/api/v1/cart',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+      customerToken
+    );
   },
 
-  mergeCart(payload: {
-    guestSessionId?: string;
-    guestItems?: CartItem[];
-    customerId: string;
-    customerPhone: string;
-    promoCode?: string;
-    deliveryZone?: string;
-  }): Promise<{ validation: CartValidationResult }> {
-    return requestJson<{ validation: CartValidationResult }>('/api/v1/cart/merge', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  mergeCart(
+    payload: {
+      guestSessionId?: string;
+      guestItems?: CartItem[];
+      customerId: string;
+      customerPhone: string;
+      promoCode?: string;
+      deliveryZone?: string;
+    },
+    customerToken?: string | null
+  ): Promise<{ validation: CartValidationResult }> {
+    return requestJson<{ validation: CartValidationResult }>(
+      '/api/v1/cart/merge',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      customerToken
+    );
   },
 
   createOrder(payload: {
@@ -407,6 +482,24 @@ export const apiClient = {
     );
   },
 
+  fetchCustomerMe(
+    customerToken?: string | null
+  ): Promise<{ customer: CustomerAccount; orders: Order[] }> {
+    return requestJson<{ customer: CustomerAccount; orders: Order[] }>(
+      '/api/v1/customers/me',
+      {},
+      customerToken
+    );
+  },
+
+  logoutCustomer(customerToken?: string | null): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      '/api/v1/customers/logout',
+      { method: 'POST' },
+      customerToken
+    );
+  },
+
   updateCustomerProfile(
     customerId: string,
     payload: {
@@ -418,8 +511,8 @@ export const apiClient = {
       newPassword?: string;
     },
     customerToken?: string | null
-  ): Promise<{ customer: CustomerAccount }> {
-    return requestJson<{ customer: CustomerAccount }>(
+  ): Promise<{ customer: CustomerAccount; token?: string }> {
+    return requestJson<{ customer: CustomerAccount; token?: string }>(
       `/api/v1/customers/${encodeURIComponent(customerId)}`,
       {
         method: 'PATCH',
@@ -458,21 +551,24 @@ export const apiClient = {
   upsertCustomerAddress(
     customerId: string,
     customerPhone: string,
-    address: Omit<SavedCustomerAddress, 'id'> & { id?: string }
+    address: Omit<SavedCustomerAddress, 'id'> & { id?: string },
+    customerToken?: string | null
   ): Promise<{ customer: CustomerAccount }> {
     return requestJson<{ customer: CustomerAccount }>(
       `/api/v1/customers/${encodeURIComponent(customerId)}/addresses`,
       {
         method: 'POST',
         body: JSON.stringify({ customerPhone, address }),
-      }
+      },
+      customerToken
     );
   },
 
   deleteCustomerAddress(
     customerId: string,
     customerPhone: string,
-    addressId: string
+    addressId: string,
+    customerToken?: string | null
   ): Promise<{ customer: CustomerAccount }> {
     const query = new URLSearchParams({ customerPhone });
     return requestJson<{ customer: CustomerAccount }>(
@@ -481,7 +577,8 @@ export const apiClient = {
       )}?${query.toString()}`,
       {
         method: 'DELETE',
-      }
+      },
+      customerToken
     );
   },
 
@@ -544,6 +641,14 @@ export const apiClient = {
     token: string
   ): Promise<{ user: AdminUserPublic; permissions: AdminPermissionKey[] }> {
     return requestJson('/api/v1/admin/me', {}, token);
+  },
+
+  logoutAdmin(token?: string | null): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(
+      '/api/v1/admin/logout',
+      { method: 'POST' },
+      token
+    );
   },
 
   fetchAdminStore(token: string): Promise<AdminStoreResponse> {

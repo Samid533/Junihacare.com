@@ -91,6 +91,8 @@ function SkinTaxonomyBadgeVisual({
         <img
           src={imageUrl}
           alt={alt}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="h-full w-full object-cover"
         />
@@ -178,6 +180,8 @@ export function ShopAllPage() {
                       <img
                         src={banner.desktopImageUrl}
                         alt={title}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="absolute inset-0 h-full w-full object-cover"
                       />
@@ -371,6 +375,8 @@ export function CategoriesDirectoryPage() {
                       <img
                         src={cat.imageUrl}
                         alt={displayTitle}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
@@ -637,6 +643,8 @@ export function CategoryDetailPage() {
                 <img
                   src={currentCategory.imageUrl}
                   alt={displayTitle}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
@@ -884,6 +892,8 @@ export function BrandDetailPage() {
             <img
               src={brand.bannerUrl}
               alt={`${displayName} collection banner`}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
@@ -898,6 +908,8 @@ export function BrandDetailPage() {
                 <img
                   src={brand.logoUrl}
                   alt={`${displayName} logo`}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoImgError(true)}
                   className="h-full w-full object-contain"
@@ -2019,7 +2031,7 @@ export function SearchResultsPage() {
             onChange={(e) => setSearchPageQuery(e.target.value)}
             placeholder={t.catalog.searchPlaceholder}
             aria-label="Search beauty catalog"
-            className="min-h-[46px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-10 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
+            className="min-h-[46px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-10 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#754C62] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
           />
           {searchPageQuery && (
             <button
@@ -2210,7 +2222,7 @@ export function WishlistPage() {
                   type="button"
                   disabled={!hasInStock}
                   onClick={() => handleMoveToCart(product.id)}
-                  className="min-h-[40px] w-full rounded-lg border border-[var(--jc-primary)] bg-[var(--jc-card-bg)] px-4 text-xs font-semibold text-[var(--jc-primary)] transition-colors hover:bg-[var(--jc-btn-bg)] hover:text-[var(--jc-btn-text)] disabled:cursor-not-allowed disabled:border-[#E9DCE2] disabled:bg-[#F2F0F1] disabled:text-[#8A6779]"
+                  className="min-h-[40px] w-full rounded-lg border border-[var(--jc-primary)] bg-[var(--jc-card-bg)] px-4 text-xs font-semibold text-[var(--jc-primary)] transition-colors hover:bg-[var(--jc-btn-bg)] hover:text-[var(--jc-btn-text)] disabled:cursor-not-allowed disabled:border-[#E9DCE2] disabled:bg-[#F2F0F1] disabled:text-[#754C62]"
                 >
                   {hasInStock ? 'Move to Cart' : 'Currently Out of Stock'}
                 </button>

@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 /**
  * Object Storage Abstraction (Cloudinary / S3-compatible).
  * Ensures image binaries are never stored in relational databases.
@@ -32,7 +34,19 @@ export interface IMediaStorageAdapter {
 export class ObjectStorageAdapter implements IMediaStorageAdapter {
   createUploadDescriptor(req: MediaPresignRequest): MediaPresignResponse {
     const providerEnv = process.env.MEDIA_STORAGE_PROVIDER?.toLowerCase();
-    const safeName = `${Date.now()}-${req.fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const base = path.posix.basename(req.fileName.trim());
+    if (!base || base.includes('..') || base.startsWith('.')) {
+      throw new Error('Unsafe upload filename rejected.');
+    }
+    const lower = base.toLowerCase();
+    const matchesMime =
+      (req.contentType === 'image/jpeg' && (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))) ||
+      (req.contentType === 'image/png' && lower.endsWith('.png')) ||
+      (req.contentType === 'image/webp' && lower.endsWith('.webp'));
+    if (!matchesMime) {
+      throw new Error('Upload filename extension does not match declared image MIME type.');
+    }
+    const safeName = `${Date.now()}-${base.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const folder =
       req.folder === 'categories'
         ? 'categories'

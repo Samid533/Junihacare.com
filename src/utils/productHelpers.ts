@@ -3,7 +3,7 @@ import type {
   ProductImage,
   ProductStatus,
   ProductVariant,
-} from '../types/store';
+} from '../types/store.ts';
 
 export const DEFAULT_VARIANT_ID = 'default';
 

@@ -159,7 +159,7 @@ export function CartDrawer() {
                           type="button"
                           onClick={() => removeFromCart(item.productId, item.variantId)}
                           aria-label={`Remove ${product.name}`}
-                          className="rounded p-1.5 text-[#8A6779] hover:bg-[#F8DDE9] hover:text-[var(--jc-accent)]"
+                          className="rounded p-1.5 text-[#754C62] hover:bg-[#F8DDE9] hover:text-[var(--jc-accent)]"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -195,7 +195,7 @@ export function CartDrawer() {
 
                         <div className="text-right">
                           {hasItemDiscount && (
-                            <span className="mr-1.5 text-[11px] text-[#8A6779] line-through tabular-nums">
+                            <span className="mr-1.5 text-[11px] text-[#754C62] line-through tabular-nums">
                               {formatBdt(regularUnitPrice * item.quantity)}
                             </span>
                           )}

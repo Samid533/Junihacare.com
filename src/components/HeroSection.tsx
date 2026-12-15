@@ -156,6 +156,10 @@ export function HeroSection({ sectionConfig }: { sectionConfig?: HomepageSection
                 <img
                   src={desktopImage}
                   alt={heroTitle || 'Juniha Care curated skincare and cosmetics editorial showcase'}
+                  width={800}
+                  height={600}
+                  decoding="async"
+                  fetchPriority="high"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover lg:h-full"
                 />

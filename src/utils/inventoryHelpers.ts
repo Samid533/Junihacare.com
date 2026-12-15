@@ -5,8 +5,8 @@ import type {
   PurchaseStockEntry,
   StockMovement,
   StoreSettings,
-} from '../types/store';
-import { DEFAULT_VARIANT_ID, productUsesVariants } from './productHelpers';
+} from '../types/store.ts';
+import { DEFAULT_VARIANT_ID, productUsesVariants } from './productHelpers.ts';
 
 export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
 

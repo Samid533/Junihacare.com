@@ -1,4 +1,4 @@
-import type { Product, SkinConcernRecord, SkinTypeRecord } from '../types/store';
+import type { Product, SkinConcernRecord, SkinTypeRecord } from '../types/store.ts';
 
 export function normalizeTaxonomySlug(raw: string): string {
   return (

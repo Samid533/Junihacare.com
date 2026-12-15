@@ -112,7 +112,7 @@ export function ProductCard({ product }: ProductCardProps) {
         </button>
 
         {product.weightLabel && !usesVariants && (
-          <p className="mt-0.5 text-[11px] font-medium text-[#8A6779]">{product.weightLabel}</p>
+          <p className="mt-0.5 text-[11px] font-medium text-[#754C62]">{product.weightLabel}</p>
         )}
 
         {/* Optional Variant / Shade Swatches */}
@@ -131,7 +131,7 @@ export function ProductCard({ product }: ProductCardProps) {
                     active
                       ? 'border-[var(--jc-accent)] bg-[#F8DDE9]/75 text-[#A60062]'
                       : vOut
-                      ? 'border-[#E9DCE2] bg-[#F2F0F1]/70 text-[#8A6779] line-through'
+                      ? 'border-[#E9DCE2] bg-[#F2F0F1]/70 text-[#754C62] line-through'
                       : 'border-[#E9DCE2] bg-[var(--jc-bg)] text-[var(--jc-heading)] hover:border-[#E9A3BD]'
                   }`}
                 >
@@ -156,7 +156,7 @@ export function ProductCard({ product }: ProductCardProps) {
               {formatBdt(effectivePrice?.effectivePriceBdt ?? 0)}
             </span>
             {effectivePrice?.isOnSale && (
-              <span className="text-xs text-[#8A6779] line-through">
+              <span className="text-xs text-[#754C62] line-through">
                 {formatBdt(effectivePrice.regularPriceBdt)}
               </span>
             )}

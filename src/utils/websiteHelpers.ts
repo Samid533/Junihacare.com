@@ -6,7 +6,7 @@ import type {
   StoreView,
   ThemeColorsConfig,
   ThemeSettingsConfig,
-} from '../types/store';
+} from '../types/store.ts';
 
 export const DEFAULT_THEME_COLORS: ThemeColorsConfig = {
   primaryColor: '#57243F',

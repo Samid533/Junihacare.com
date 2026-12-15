@@ -560,7 +560,7 @@ export function ProductDetailModal() {
                 </span>
                 {effectivePrice?.isOnSale && (
                   <>
-                    <span className="text-sm text-[#8A6779] line-through">
+                    <span className="text-sm text-[#754C62] line-through">
                       {formatBdt(effectivePrice.regularPriceBdt)}
                     </span>
                     <span className="text-xs font-semibold text-[var(--jc-discount)]">
@@ -633,7 +633,7 @@ export function ProductDetailModal() {
                             active
                               ? 'border-[var(--jc-accent)] bg-[#F8DDE9]/75 text-[#A60062]'
                               : varOut
-                              ? 'border-[#E9DCE2] bg-[#F2F0F1] text-[#8A6779] line-through'
+                              ? 'border-[#E9DCE2] bg-[#F2F0F1] text-[#754C62] line-through'
                               : 'border-[#E9DCE2] bg-white text-[#57243F] hover:border-[#E9A3BD]'
                           }`}
                         >
@@ -1126,7 +1126,7 @@ export function ProductDetailModal() {
                           ))}
                         </div>
                       )}
-                      <p className="mt-2.5 text-[11px] text-[#8A6779]">
+                      <p className="mt-2.5 text-[11px] text-[#754C62]">
                         <strong className="text-[#57243F]">{rev.authorName}</strong>
                         {rev.location ? ` · ${rev.location}` : ''}
                         {rev.skinType ? ` · ${rev.skinType}` : ''} ·{' '}
@@ -1169,7 +1169,7 @@ export function ProductDetailModal() {
                         <div className="mt-1 flex items-baseline gap-1.5 text-xs font-bold text-[var(--jc-price)] tabular-nums">
                           <span>{formatBdt(relPrice.effectivePriceBdt)}</span>
                           {relPrice.isOnSale && (
-                            <span className="text-[11px] font-normal text-[#8A6779] line-through">
+                            <span className="text-[11px] font-normal text-[#754C62] line-through">
                               {formatBdt(relPrice.regularPriceBdt)}
                             </span>
                           )}

@@ -54,6 +54,8 @@ export function Footer() {
               <img
                 src={footerLogoSrc}
                 alt={settings.storeName}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoImgError(true)}
                 className="h-10 w-auto max-w-[180px] object-contain"

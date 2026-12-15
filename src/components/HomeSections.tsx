@@ -119,17 +119,20 @@ export function HomeSearchSection({ sectionConfig }: { sectionConfig?: HomepageS
 
           <div className="flex flex-1 items-center gap-2 md:max-w-xl">
             <div className="relative flex-1">
+              <label htmlFor="home-quick-search" className="sr-only">
+                {title}
+              </label>
               <Search
                 className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--jc-paragraph)]"
                 aria-hidden="true"
               />
               <input
+                id="home-quick-search"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={subtitle}
-                aria-label={title}
-                className="min-h-[44px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-4 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#8E6F80] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
+                className="min-h-[44px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-bg)] pr-4 pl-10 text-sm text-[var(--jc-heading)] placeholder:text-[#754C62] focus:border-[var(--jc-accent)] focus:bg-[var(--jc-card-bg)] focus:outline-none"
               />
             </div>
             <button
@@ -230,6 +233,7 @@ export function HomeCategoriesSection({
                       src={cat.imageUrl}
                       alt={name}
                       loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                     />
@@ -312,6 +316,8 @@ export function HomeBrandsSection({ sectionConfig }: { sectionConfig?: HomepageS
                     <img
                       src={brand.logoUrl}
                       alt={`${brand.name} logo`}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-contain"
                     />
@@ -534,6 +540,8 @@ export function HomeSkinTypesSection({
                   <img
                     src={st.imageUrl}
                     alt={name}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="h-10 w-10 rounded-xl border border-[#E9DCE2] object-cover"
                   />
@@ -607,6 +615,8 @@ export function HomeSkinConcernsSection({
                   <img
                     src={sc.imageUrl}
                     alt={name}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="h-10 w-10 shrink-0 rounded-lg border border-[#E9DCE2] object-cover"
                   />
@@ -726,6 +736,7 @@ export function HomePromoBannerSection({
                   src={desktopImg}
                   alt={title}
                   loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
@@ -823,7 +834,7 @@ export function HomeReviewsSection({ sectionConfig }: { sectionConfig?: Homepage
                       {rev.authorName}
                       {rev.location ? ` · ${rev.location}` : ''}
                     </span>
-                    <span className="text-[#8A6779]">{formatShortDate(rev.createdAt)}</span>
+                    <span className="text-[#754C62]">{formatShortDate(rev.createdAt)}</span>
                   </div>
                   {product && (
                     <button

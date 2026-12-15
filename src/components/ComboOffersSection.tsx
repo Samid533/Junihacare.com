@@ -81,6 +81,7 @@ export function ComboOffersSection({ sectionConfig }: { sectionConfig?: Homepage
                       src={combo.imageUrl}
                       alt={comboTitle}
                       loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   </div>
@@ -151,7 +152,7 @@ export function ComboOffersSection({ sectionConfig }: { sectionConfig?: Homepage
                         {formatBdt(combo.bundlePriceBdt)}
                       </span>
                       {regularPriceBdt > combo.bundlePriceBdt && (
-                        <span className="text-xs text-[#8E6F80] line-through">
+                        <span className="text-xs text-[#754C62] line-through">
                           {formatBdt(regularPriceBdt)}
                         </span>
                       )}

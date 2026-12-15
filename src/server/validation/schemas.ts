@@ -1,5 +1,48 @@
 import { z } from 'zod';
 
+function isValidImageDataUri(val: string): boolean {
+  const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(val);
+  if (!match || val.length > 2_500_000) return false;
+  const mimeSubtype = match[1];
+  const base64Data = match[2];
+  if (base64Data.length < 12) return false;
+
+  const sampleB64Len = Math.min(base64Data.length, 64);
+  const alignedLen = sampleB64Len - (sampleB64Len % 4);
+  if (alignedLen < 8) return false;
+  const headerBytes = Buffer.from(base64Data.slice(0, alignedLen), 'base64');
+
+  if (mimeSubtype === 'jpeg') {
+    return (
+      headerBytes.length >= 3 &&
+      headerBytes[0] === 0xff &&
+      headerBytes[1] === 0xd8 &&
+      headerBytes[2] === 0xff
+    );
+  }
+  if (mimeSubtype === 'png') {
+    return (
+      headerBytes.length >= 8 &&
+      headerBytes[0] === 0x89 &&
+      headerBytes[1] === 0x50 &&
+      headerBytes[2] === 0x4e &&
+      headerBytes[3] === 0x47 &&
+      headerBytes[4] === 0x0d &&
+      headerBytes[5] === 0x0a &&
+      headerBytes[6] === 0x1a &&
+      headerBytes[7] === 0x0a
+    );
+  }
+  if (mimeSubtype === 'webp') {
+    return (
+      headerBytes.length >= 12 &&
+      headerBytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      headerBytes.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
 const safeMediaUrlSchema = z
   .string()
   .trim()
@@ -7,8 +50,8 @@ const safeMediaUrlSchema = z
     (val) => {
       if (!val) return true;
       if (val.startsWith('/src/assets/')) return true;
-      if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(val) && val.length <= 2_500_000) {
-        return true;
+      if (val.startsWith('data:')) {
+        return isValidImageDataUri(val);
       }
       try {
         const parsed = new URL(val);
@@ -17,7 +60,7 @@ const safeMediaUrlSchema = z
         return false;
       }
     },
-    { message: 'Image must be an https:// URL, local asset path, or JPEG/PNG/WebP upload under 1.8 MB.' }
+    { message: 'Image must be an https:// URL, local asset path, or valid JPEG/PNG/WebP upload under 1.8 MB.' }
   );
 
 const httpUrlSchema = z
@@ -575,7 +618,7 @@ export const CustomerRegisterSchema = z.object({
 });
 
 export const SavedCustomerAddressInputSchema = z.object({
-  customerPhone: BangladeshPhoneSchema,
+  customerPhone: BangladeshPhoneSchema.optional(),
   address: z.object({
     id: z.string().trim().min(1).max(80).optional(),
     label: z.string().trim().max(40).optional(),
@@ -611,7 +654,7 @@ export const CustomerPasswordResetRequestSchema = z.object({
 
 export const CustomerPasswordResetConfirmSchema = z.object({
   phone: BangladeshPhoneSchema,
-  code: z.string().trim().min(4).max(12),
+  code: z.string().trim().min(4).max(64),
   newPassword: z.string().min(6, 'New password must be at least 6 characters.').max(128),
 });
 
@@ -983,19 +1026,37 @@ export const ContactInquirySchema = z.object({
   message: z.string().trim().min(10, 'Message must be at least 10 characters.').max(1500),
 });
 
-export const MediaPresignSchema = z.object({
-  fileName: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .regex(/^[a-zA-Z0-9._-]+$/, 'Filename may only contain letters, numbers, dots, dashes, and underscores.'),
-  contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
-  sizeBytes: z.number().int().positive().max(5 * 1024 * 1024, 'Max image size is 5 MB.'),
-  folder: z
-    .enum(['products', 'categories', 'brands', 'skin-types', 'skin-concerns', 'banners', 'branding', 'pages'])
-    .optional(),
-});
+export const MediaPresignSchema = z
+  .object({
+    fileName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .regex(/^[a-zA-Z0-9._-]+$/, 'Filename may only contain letters, numbers, dots, dashes, and underscores.')
+      .refine((name) => !name.includes('..') && !name.startsWith('.'), {
+        message: 'Invalid filename.',
+      }),
+    contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    sizeBytes: z.number().int().positive().max(5 * 1024 * 1024, 'Max image size is 5 MB.'),
+    folder: z
+      .enum(['products', 'categories', 'brands', 'skin-types', 'skin-concerns', 'banners', 'branding', 'pages'])
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const lower = data.fileName.toLowerCase();
+    const validExt =
+      (data.contentType === 'image/jpeg' && (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))) ||
+      (data.contentType === 'image/png' && lower.endsWith('.png')) ||
+      (data.contentType === 'image/webp' && lower.endsWith('.webp'));
+    if (!validExt) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['fileName'],
+        message: 'File extension must match the declared image contentType (.jpg/.jpeg, .png, or .webp).',
+      });
+    }
+  });
 
 export const PurchaseEntryInputSchema = z.object({
   productId: z.string().trim().min(1).max(100),

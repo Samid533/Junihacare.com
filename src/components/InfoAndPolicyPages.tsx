@@ -301,8 +301,9 @@ export function ContactUsPage() {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#754C62]">Your Name *</label>
+                  <label htmlFor="contact-full-name" className="mb-1 block text-xs font-medium text-[#754C62]">Your Name *</label>
                   <input
+                    id="contact-full-name"
                     type="text"
                     required
                     minLength={2}
@@ -313,10 +314,11 @@ export function ContactUsPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#754C62]">
+                  <label htmlFor="contact-phone-email" className="mb-1 block text-xs font-medium text-[#754C62]">
                     Mobile or Email *
                   </label>
                   <input
+                    id="contact-phone-email"
                     type="text"
                     required
                     minLength={5}
@@ -329,8 +331,9 @@ export function ContactUsPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#754C62]">Topic</label>
+                <label htmlFor="contact-topic" className="mb-1 block text-xs font-medium text-[#754C62]">Topic</label>
                 <select
+                  id="contact-topic"
                   value={topic}
                   onChange={(e) => setTopic(e.target.value as typeof topic)}
                   className="min-h-[42px] w-full rounded-lg border border-[#E9DCE2] bg-[#FFF9F5] px-3 text-xs font-medium text-[#57243F] focus:border-[var(--jc-accent)] focus:outline-none"
@@ -344,8 +347,9 @@ export function ContactUsPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[#754C62]">Message *</label>
+                <label htmlFor="contact-message" className="mb-1 block text-xs font-medium text-[#754C62]">Message *</label>
                 <textarea
+                  id="contact-message"
                   rows={4}
                   required
                   minLength={10}

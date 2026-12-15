@@ -23,12 +23,16 @@ import { resolveRolePermissionsMap } from '../../utils/rbacHelpers.ts';
 
 export interface CustomerServerRecord extends CustomerAccount {
   passwordHash?: string;
+  passwordChangedAt?: string;
   resetCodeHash?: string;
+  resetSalt?: string;
   resetExpiresAt?: string;
+  resetAttempts?: number;
 }
 
 export interface AdminServerUser extends AdminUserPublic {
   passwordHash: string;
+  passwordChangedAt?: string;
 }
 
 export interface ServerStoreState extends Omit<StoreSnapshot, 'customers'> {
@@ -48,6 +52,7 @@ export interface IServerStoreRepository {
   read(): ServerStoreState;
   write(next: ServerStoreState): void;
   reset(): ServerStoreState;
+  getVersion?(): number;
   transact<T>(work: (draft: ServerStoreState) => TransactionOutcome<T>): Promise<T>;
 }
 
@@ -144,10 +149,15 @@ function ensureInventoryArrays(state: ServerStoreState): ServerStoreState {
 export class FileStoreRepository implements IServerStoreRepository {
   private readonly filePath: string;
   private memoryCache: ServerStoreState | null = null;
+  private version = 1;
   private txMutex: Promise<void> = Promise.resolve();
 
   constructor(filePath = path.resolve(process.cwd(), '.data', 'store.json')) {
     this.filePath = filePath;
+  }
+
+  getVersion(): number {
+    return this.version;
   }
 
   async transact<T>(work: (draft: ServerStoreState) => TransactionOutcome<T>): Promise<T> {
@@ -448,6 +458,7 @@ export class FileStoreRepository implements IServerStoreRepository {
       },
     };
     this.memoryCache = sanitized;
+    this.version += 1;
     try {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) {
@@ -474,6 +485,7 @@ export class FileStoreRepository implements IServerStoreRepository {
 
 export class MemoryStoreRepository implements IServerStoreRepository {
   private state: ServerStoreState;
+  private version = 1;
   private txMutex: Promise<void> = Promise.resolve();
 
   constructor(seed?: ServerStoreState) {
@@ -482,12 +494,17 @@ export class MemoryStoreRepository implements IServerStoreRepository {
     );
   }
 
+  getVersion(): number {
+    return this.version;
+  }
+
   read(): ServerStoreState {
     return this.state;
   }
 
   write(next: ServerStoreState): void {
     this.state = next;
+    this.version += 1;
   }
 
   reset(): ServerStoreState {
@@ -496,6 +513,7 @@ export class MemoryStoreRepository implements IServerStoreRepository {
     if (existingHash) {
       this.state.adminPasswordHash = existingHash;
     }
+    this.version += 1;
     return this.state;
   }
 

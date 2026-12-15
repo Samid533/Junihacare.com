@@ -1,4 +1,4 @@
-import type { CategoryRecord, Product } from '../types/store';
+import type { CategoryRecord, Product } from '../types/store.ts';
 
 export interface CategoryTreeNode {
   category: CategoryRecord;

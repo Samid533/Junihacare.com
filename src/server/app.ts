@@ -1,6 +1,26 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { AdminPermissionKey, AuditCategory } from '../types/store.ts';
 import { hasAdminPermission } from '../utils/rbacHelpers.ts';
+import {
+  buildPageSeoPayload,
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectSeoIntoHtmlTemplate,
+  resolvePublicOrigin,
+} from '../utils/seoHelpers.ts';
+import {
+  ADMIN_SESSION_COOKIE,
+  CUSTOMER_SESSION_COOKIE,
+  clearSessionCookie,
+  createRateLimiter,
+  csrfProtectionMiddleware,
+  ensureCsrfCookie,
+  rejectDangerousKeysMiddleware,
+  securityHeadersMiddleware,
+  setSessionCookie,
+} from './middleware/security.ts';
 import {
   FileStoreRepository,
   type IServerStoreRepository,
@@ -61,23 +81,44 @@ import {
   VerifyPaymentSchema,
 } from './validation/schemas.ts';
 
-export function createApiApp(repo: IServerStoreRepository = new FileStoreRepository()) {
+export function createApiApp(
+  repo: IServerStoreRepository = new FileStoreRepository(),
+  options?: { enableStandaloneSsr?: boolean }
+) {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
-
-  // Baseline security headers
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
+  app.use(securityHeadersMiddleware);
+  app.use(rejectDangerousKeysMiddleware);
 
   const authService = createAuthService(repo);
   const catalogService = createCatalogService(repo);
   const inventoryService = createInventoryService(repo);
   const orderService = createOrderService(repo);
   const paymentService = createPaymentService(repo);
+
+  const generalApiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 600,
+    message: 'Too many requests. Please slow down and try again shortly.',
+  });
+  const authLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 25,
+    message: 'Too many authentication attempts. Please try again later.',
+  });
+  const passwordResetLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    max: 12,
+    message: 'Too many password reset requests. Please wait before trying again.',
+  });
+  const publicWriteLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 60,
+    message: 'Too many submissions. Please wait a minute before trying again.',
+  });
 
   const requireAnyPermission = (permissions: AdminPermissionKey[]) => {
     return (req: Request, res: Response, next: NextFunction): void => {
@@ -92,7 +133,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     };
   };
 
-  const recordAdminAudit = (
+  const recordAdminAudit = async (
     req: Request,
     input: {
       category: AuditCategory;
@@ -103,30 +144,89 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     }
   ) => {
     const actor = authService.getActor(req);
-    const state = repo.read();
-    const nextState = { ...state };
-    appendAuditLogInState(nextState, {
-      actorId: actor.id,
-      actorName: actor.name,
-      actorEmail: actor.email,
-      actorRole: actor.role,
-      ...input,
+    await repo.transact((draft) => {
+      appendAuditLogInState(draft, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        ...input,
+      });
+      return { commit: true, result: undefined };
     });
-    repo.write(nextState);
+  };
+
+  const verifyCustomerRouteAccess = (
+    req: Request,
+    res: Response,
+    targetCustomerId: string,
+    providedPhone?: string
+  ): { ok: true; verifiedByToken: boolean } | { ok: false } => {
+    const rawToken = authService.extractCustomerTokenFromRequest(req);
+    if (rawToken) {
+      const verified = authService.verifyCustomerToken(rawToken);
+      if (!verified || verified.customerId !== targetCustomerId) {
+        res.status(403).json({ error: 'Customer session verification failed.' });
+        return { ok: false };
+      }
+      return { ok: true, verifiedByToken: true };
+    }
+    if (catalogService.customerRequiresAuthToken(targetCustomerId)) {
+      res.status(401).json({ error: 'Customer sign-in session required for this account.' });
+      return { ok: false };
+    }
+    if (!providedPhone) {
+      res.status(401).json({ error: 'Customer verification is required.' });
+      return { ok: false };
+    }
+    return { ok: true, verifiedByToken: false };
   };
 
   const v1 = express.Router();
+  v1.use(generalApiLimiter);
+  v1.use(csrfProtectionMiddleware);
+
+  // Never serve stale stock, checkout pricing, cart totals, customer PII, or admin data from HTTP caches
+  v1.use((req: Request, res: Response, next: NextFunction) => {
+    const p = req.path.toLowerCase();
+    if (
+      p.startsWith('/cart') ||
+      p.startsWith('/orders') ||
+      p.startsWith('/payments') ||
+      p.startsWith('/customers') ||
+      p.startsWith('/admin') ||
+      p === '/csrf'
+    ) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
 
   v1.get('/health', (_req: Request, res: Response) => {
     res.json({ ok: true, service: 'juniha-care-monolith', apiVersion: 'v1' });
   });
 
-  // Public Storefront Endpoints (for web + future mobile clients)
-  v1.get('/catalog', (_req: Request, res: Response) => {
+  v1.get('/csrf', (req: Request, res: Response) => {
+    const csrfToken = ensureCsrfCookie(req, res);
+    res.json({ csrfToken });
+  });
+
+  // Public Storefront Endpoints (versioned ETag caching invalidated immediately on admin/order changes)
+  v1.get('/catalog', (req: Request, res: Response) => {
+    const version = catalogService.getCacheVersion();
+    const etag = `"jc-catalog-${version}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    if (version !== -1 && req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
     res.json(catalogService.getPublicStorefront());
   });
 
-  v1.post('/products/:id/reviews', (req: Request, res: Response) => {
+  v1.post('/products/:id/reviews', publicWriteLimiter, async (req: Request, res: Response) => {
     const parsed = ProductReviewInputSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -134,16 +234,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       });
       return;
     }
-    let verifiedCustomerId: string | undefined;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice('Bearer '.length).trim();
-      const verified = authService.verifyCustomerToken(token);
-      if (verified) {
-        verifiedCustomerId = verified.customerId;
-      }
-    }
-    const result = catalogService.submitProductReview(
+    const verifiedCustomerId = authService.resolveCustomerIdFromRequest(req) ?? undefined;
+    const result = await catalogService.submitProductReview(
       String(req.params.id ?? ''),
       { ...parsed.data, customerId: verifiedCustomerId ?? parsed.data.customerId },
       req.ip || 'public'
@@ -155,7 +247,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     res.status(201).json({ review: result.review });
   });
 
-  v1.post('/orders/track', (req: Request, res: Response) => {
+  v1.post('/orders/track', publicWriteLimiter, (req: Request, res: Response) => {
     const parsed = GuestOrderTrackSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -206,7 +298,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     res.json({ order: result.orderSummary, requiresPhoneVerification: true });
   });
 
-  v1.post('/orders/:id/cancel-request', async (req: Request, res: Response) => {
+  v1.post('/orders/:id/cancel-request', publicWriteLimiter, async (req: Request, res: Response) => {
     const parsed = CancelOrderRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -247,7 +339,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       typeof req.query.guestSessionId === 'string' ? req.query.guestSessionId.trim() : undefined;
     const customerId =
       typeof req.query.customerId === 'string' ? req.query.customerId.trim() : undefined;
-    const customerPhoneRaw =
+    let customerPhoneRaw =
       typeof req.query.customerPhone === 'string' ? req.query.customerPhone.trim() : undefined;
     const promoCode =
       typeof req.query.promoCode === 'string' ? req.query.promoCode.trim() : undefined;
@@ -262,9 +354,16 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       }
     }
 
-    if (customerId && !customerPhoneRaw) {
-      res.status(400).json({ error: 'Customer phone verification is required.' });
-      return;
+    if (customerId) {
+      const access = verifyCustomerRouteAccess(req, res, customerId, customerPhoneRaw);
+      if (!access.ok) return;
+      if (!customerPhoneRaw && access.verifiedByToken) {
+        customerPhoneRaw = catalogService.getCustomerPublicById(customerId)?.phone;
+      }
+      if (!customerPhoneRaw) {
+        res.status(400).json({ error: 'Customer phone verification is required.' });
+        return;
+      }
     }
 
     const result = orderService.getCartSession({
@@ -289,14 +388,30 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       });
       return;
     }
-    if (!parsed.data.guestSessionId && (!parsed.data.customerId || !parsed.data.customerPhone)) {
+    let resolvedPhone = parsed.data.customerPhone;
+    if (parsed.data.customerId) {
+      const access = verifyCustomerRouteAccess(
+        req,
+        res,
+        parsed.data.customerId,
+        parsed.data.customerPhone
+      );
+      if (!access.ok) return;
+      if (!resolvedPhone && access.verifiedByToken) {
+        resolvedPhone = catalogService.getCustomerPublicById(parsed.data.customerId)?.phone;
+      }
+    }
+    if (!parsed.data.guestSessionId && (!parsed.data.customerId || !resolvedPhone)) {
       res.status(400).json({
         error: 'Provide a guest session ID or verified customer credentials to save your bag.',
       });
       return;
     }
     try {
-      const result = await orderService.saveCartSession(parsed.data);
+      const result = await orderService.saveCartSession({
+        ...parsed.data,
+        customerPhone: resolvedPhone,
+      });
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
@@ -315,6 +430,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       });
       return;
     }
+    const access = verifyCustomerRouteAccess(
+      req,
+      res,
+      parsed.data.customerId,
+      parsed.data.customerPhone
+    );
+    if (!access.ok) return;
     try {
       const result = await orderService.mergeGuestCartToCustomer(parsed.data);
       if (!result.ok) {
@@ -533,7 +655,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
   v1.get('/payments/:provider/callback', handleGatewayCallbackRedirect);
   v1.post('/payments/:provider/callback', handleGatewayCallbackRedirect);
 
-  v1.post('/customers/signin', (req: Request, res: Response) => {
+  v1.post('/customers/signin', authLimiter, (req: Request, res: Response) => {
     const parsed = CustomerSignInSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid mobile number.' });
@@ -545,6 +667,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       return;
     }
     const token = authService.issueCustomerToken(result.customer.id);
+    setSessionCookie(req, res, CUSTOMER_SESSION_COOKIE, token, 60 * 60 * 24 * 14);
+    ensureCsrfCookie(req, res);
     res.json({
       customer: result.customer,
       orders: catalogService.getOrdersForCustomer(result.customer),
@@ -552,13 +676,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     });
   });
 
-  v1.post('/customers/register', (req: Request, res: Response) => {
+  v1.post('/customers/register', authLimiter, async (req: Request, res: Response) => {
     const parsed = CustomerRegisterSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid account fields.' });
       return;
     }
-    const result = catalogService.registerCustomer({
+    const result = await catalogService.registerCustomer({
       ...parsed.data,
       email: parsed.data.email || undefined,
     });
@@ -567,6 +691,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       return;
     }
     const token = authService.issueCustomerToken(result.customer.id);
+    setSessionCookie(req, res, CUSTOMER_SESSION_COOKIE, token, 60 * 60 * 24 * 14);
+    ensureCsrfCookie(req, res);
     res.status(201).json({
       customer: result.customer,
       orders: catalogService.getOrdersForCustomer(result.customer),
@@ -574,46 +700,66 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     });
   });
 
-  v1.patch('/customers/:id', (req: Request, res: Response) => {
+  v1.post('/customers/logout', (req: Request, res: Response) => {
+    const token = authService.extractCustomerTokenFromRequest(req);
+    if (token) {
+      authService.revokeToken(token);
+    }
+    clearSessionCookie(req, res, CUSTOMER_SESSION_COOKIE);
+    res.json({ ok: true });
+  });
+
+  v1.get('/customers/me', (req: Request, res: Response) => {
+    const customerId = authService.resolveCustomerIdFromRequest(req);
+    if (!customerId) {
+      res.status(401).json({ error: 'Customer session expired or invalid.' });
+      return;
+    }
+    const customer = catalogService.getCustomerPublicById(customerId);
+    if (!customer) {
+      res.status(401).json({ error: 'Customer account not found or restricted.' });
+      return;
+    }
+    res.json({
+      customer,
+      orders: catalogService.getOrdersForCustomer(customer),
+    });
+  });
+
+  v1.patch('/customers/:id', async (req: Request, res: Response) => {
     const targetId = String(req.params.id ?? '');
     const parsed = CustomerProfileUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid profile fields.' });
       return;
     }
-    const authHeader = req.headers.authorization;
-    let verifiedByToken = false;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice('Bearer '.length).trim();
-      const verified = authService.verifyCustomerToken(token);
-      if (!verified || verified.customerId !== targetId) {
-        res.status(403).json({ error: 'Customer session verification failed.' });
-        return;
-      }
-      verifiedByToken = true;
-    } else if (!parsed.data.customerPhone) {
-      res.status(401).json({ error: 'Customer verification is required to update profile.' });
-      return;
-    }
+    const access = verifyCustomerRouteAccess(req, res, targetId, parsed.data.customerPhone);
+    if (!access.ok) return;
 
-    const result = catalogService.updateCustomerProfile(targetId, {
+    const result = await catalogService.updateCustomerProfile(targetId, {
       ...parsed.data,
-      customerPhone: verifiedByToken ? undefined : parsed.data.customerPhone,
+      customerPhone: access.verifiedByToken ? undefined : parsed.data.customerPhone,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    if (result.passwordUpdated) {
+      const nextToken = authService.issueCustomerToken(result.customer.id);
+      setSessionCookie(req, res, CUSTOMER_SESSION_COOKIE, nextToken, 60 * 60 * 24 * 14);
+      res.json({ customer: result.customer, token: nextToken });
+      return;
+    }
     res.json({ customer: result.customer });
   });
 
-  v1.post('/customers/password-reset/request', (req: Request, res: Response) => {
+  v1.post('/customers/password-reset/request', passwordResetLimiter, async (req: Request, res: Response) => {
     const parsed = CustomerPasswordResetRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Valid mobile number required.' });
       return;
     }
-    const result = catalogService.requestCustomerPasswordReset(parsed.data.phone);
+    const result = await catalogService.requestCustomerPasswordReset(parsed.data.phone);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -625,13 +771,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     });
   });
 
-  v1.post('/customers/password-reset/confirm', (req: Request, res: Response) => {
+  v1.post('/customers/password-reset/confirm', passwordResetLimiter, async (req: Request, res: Response) => {
     const parsed = CustomerPasswordResetConfirmSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid reset verification details.' });
       return;
     }
-    const result = catalogService.confirmCustomerPasswordReset(
+    const result = await catalogService.confirmCustomerPasswordReset(
       parsed.data.phone,
       parsed.data.code,
       parsed.data.newPassword
@@ -641,6 +787,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       return;
     }
     const token = authService.issueCustomerToken(result.customer.id);
+    setSessionCookie(req, res, CUSTOMER_SESSION_COOKIE, token, 60 * 60 * 24 * 14);
+    ensureCsrfCookie(req, res);
     res.json({
       ok: true,
       customer: result.customer,
@@ -649,7 +797,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     });
   });
 
-  v1.post('/customers/:id/addresses', (req: Request, res: Response) => {
+  v1.post('/customers/:id/addresses', async (req: Request, res: Response) => {
+    const targetId = String(req.params.id ?? '');
     const parsed = SavedCustomerAddressInputSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -657,9 +806,12 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       });
       return;
     }
-    const result = catalogService.upsertCustomerAddress(
-      String(req.params.id ?? ''),
-      parsed.data.customerPhone,
+    const access = verifyCustomerRouteAccess(req, res, targetId, parsed.data.customerPhone);
+    if (!access.ok) return;
+
+    const result = await catalogService.upsertCustomerAddress(
+      targetId,
+      access.verifiedByToken ? undefined : parsed.data.customerPhone,
       parsed.data.address
     );
     if (!result.ok) {
@@ -669,21 +821,31 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     res.json({ customer: result.customer });
   });
 
-  v1.delete('/customers/:id/addresses/:addressId', (req: Request, res: Response) => {
+  v1.delete('/customers/:id/addresses/:addressId', async (req: Request, res: Response) => {
+    const targetId = String(req.params.id ?? '');
     const phoneRaw =
       typeof req.query.customerPhone === 'string'
         ? req.query.customerPhone
         : typeof req.body?.customerPhone === 'string'
         ? req.body.customerPhone
         : '';
-    const phoneParsed = BangladeshPhoneSchema.safeParse(phoneRaw);
-    if (!phoneParsed.success) {
-      res.status(400).json({ error: 'Valid customer phone verification is required.' });
-      return;
+
+    const access = verifyCustomerRouteAccess(req, res, targetId, phoneRaw || undefined);
+    if (!access.ok) return;
+
+    let verifiedPhone: string | undefined;
+    if (!access.verifiedByToken) {
+      const phoneParsed = BangladeshPhoneSchema.safeParse(phoneRaw);
+      if (!phoneParsed.success) {
+        res.status(400).json({ error: 'Valid customer phone verification is required.' });
+        return;
+      }
+      verifiedPhone = phoneParsed.data;
     }
-    const result = catalogService.deleteCustomerAddress(
-      String(req.params.id ?? ''),
-      phoneParsed.data,
+
+    const result = await catalogService.deleteCustomerAddress(
+      targetId,
+      verifiedPhone,
       String(req.params.addressId ?? '')
     );
     if (!result.ok) {
@@ -693,7 +855,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     res.json({ customer: result.customer });
   });
 
-  v1.post('/contact', (req: Request, res: Response) => {
+  v1.post('/contact', publicWriteLimiter, (req: Request, res: Response) => {
     const parsed = ContactInquirySchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid inquiry fields.' });
@@ -713,17 +875,19 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     res.json(authService.getAdminStatus());
   });
 
-  v1.post('/admin/bootstrap', (req: Request, res: Response) => {
+  v1.post('/admin/bootstrap', authLimiter, async (req: Request, res: Response) => {
     const parsed = AdminAuthSchema.safeParse(req.body);
     if (!parsed.success || !parsed.data.passcode) {
       res.status(400).json({ error: parsed.error?.issues[0]?.message ?? 'Invalid passcode.' });
       return;
     }
-    const result = authService.bootstrapAdminPassword(parsed.data.passcode);
+    const result = await authService.bootstrapAdminPassword(parsed.data.passcode);
     if (!result.ok) {
       res.status(409).json({ error: result.error });
       return;
     }
+    setSessionCookie(req, res, ADMIN_SESSION_COOKIE, result.token, 60 * 60 * 12);
+    ensureCsrfCookie(req, res);
     res.status(201).json({
       token: result.token,
       user: result.user,
@@ -731,7 +895,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     });
   });
 
-  v1.post('/admin/login', (req: Request, res: Response) => {
+  v1.post('/admin/login', authLimiter, async (req: Request, res: Response) => {
     const parsed = AdminAuthSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid login credentials.' });
@@ -740,17 +904,28 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     const clientKey = req.ip || 'local';
     const result =
       parsed.data.email && parsed.data.password
-        ? authService.loginAdminWithEmail(parsed.data.email, parsed.data.password, clientKey)
-        : authService.loginAdmin(parsed.data.passcode ?? '', clientKey);
+        ? await authService.loginAdminWithEmail(parsed.data.email, parsed.data.password, clientKey)
+        : await authService.loginAdmin(parsed.data.passcode ?? '', clientKey);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    setSessionCookie(req, res, ADMIN_SESSION_COOKIE, result.token, 60 * 60 * 12);
+    ensureCsrfCookie(req, res);
     res.json({
       token: result.token,
       user: result.user,
       permissions: result.permissions,
     });
+  });
+
+  v1.post('/admin/logout', (req: Request, res: Response) => {
+    const token = authService.extractAdminTokenFromRequest(req);
+    if (token) {
+      authService.revokeToken(token);
+    }
+    clearSessionCookie(req, res, ADMIN_SESSION_COOKIE);
+    res.json({ ok: true });
   });
 
   v1.get('/admin/me', authService.requireAdminAuth, (req: Request, res: Response) => {
@@ -812,7 +987,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
           res.status(result.status).json({ error: result.error });
           return;
         }
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'inventory',
           action: 'PURCHASE_STOCK_RECEIVED',
           entityType: 'inventory_batch',
@@ -849,7 +1024,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
           res.status(result.status).json({ error: result.error });
           return;
         }
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'inventory',
           action: 'STOCK_ADJUSTED',
           entityType: 'product_sku',
@@ -884,7 +1059,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
           res.status(result.status).json({ error: result.error });
           return;
         }
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'inventory',
           action: 'LOW_STOCK_THRESHOLD_UPDATED',
           entityType: 'inventory_threshold',
@@ -901,20 +1076,20 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/products',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = ProductInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid product payload.' });
         return;
       }
-      const result = catalogService.upsertProduct(
+      const result = await catalogService.upsertProduct(
         parsed.data as Parameters<typeof catalogService.upsertProduct>[0]
       );
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'PRODUCT_SAVED',
         entityType: 'product',
@@ -929,11 +1104,11 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/products/:id',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const id = String(req.params.id ?? '');
-      const ok = catalogService.deleteProduct(id);
+      const ok = await catalogService.deleteProduct(id);
       if (ok) {
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'catalog',
           action: 'PRODUCT_DELETED',
           entityType: 'product',
@@ -949,18 +1124,18 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/categories',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = CategoryInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid category.' });
         return;
       }
-      const result = catalogService.upsertCategory(parsed.data);
+      const result = await catalogService.upsertCategory(parsed.data);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'CATEGORY_SAVED',
         entityType: 'category',
@@ -989,19 +1164,19 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/categories/:id/products',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = CategoryAssignProductsSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid product selection.' });
         return;
       }
       const id = String(req.params.id ?? '');
-      const result = catalogService.assignProductsToCategory(id, parsed.data.productIds);
+      const result = await catalogService.assignProductsToCategory(id, parsed.data.productIds);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'CATEGORY_PRODUCTS_ASSIGNED',
         entityType: 'category',
@@ -1016,14 +1191,14 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/categories/:id/resolve',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = CategoryResolveRemovalSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid resolution payload.' });
         return;
       }
       const id = String(req.params.id ?? '');
-      const result = catalogService.resolveCategoryRemoval(
+      const result = await catalogService.resolveCategoryRemoval(
         id,
         parsed.data.mode,
         parsed.data.targetCategoryId
@@ -1032,7 +1207,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'CATEGORY_REMOVAL_RESOLVED',
         entityType: 'category',
@@ -1052,9 +1227,9 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/categories/:id',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const id = String(req.params.id ?? '');
-      const result = catalogService.deleteCategory(id);
+      const result = await catalogService.deleteCategory(id);
       if (!result.ok) {
         res.status(result.status).json({
           ok: false,
@@ -1063,7 +1238,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
         });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'CATEGORY_DELETED',
         entityType: 'category',
@@ -1078,18 +1253,18 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/brands',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = BrandInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid brand.' });
         return;
       }
-      const result = catalogService.upsertBrand(parsed.data);
+      const result = await catalogService.upsertBrand(parsed.data);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'BRAND_SAVED',
         entityType: 'brand',
@@ -1118,19 +1293,19 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/brands/:id/products',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = BrandAssignProductsSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid product selection.' });
         return;
       }
       const id = String(req.params.id ?? '');
-      const result = catalogService.assignProductsToBrand(id, parsed.data.productIds);
+      const result = await catalogService.assignProductsToBrand(id, parsed.data.productIds);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'BRAND_PRODUCTS_ASSIGNED',
         entityType: 'brand',
@@ -1145,14 +1320,14 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/brands/:id/resolve',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = BrandResolveRemovalSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid resolution payload.' });
         return;
       }
       const id = String(req.params.id ?? '');
-      const result = catalogService.resolveBrandRemoval(
+      const result = await catalogService.resolveBrandRemoval(
         id,
         parsed.data.mode,
         parsed.data.targetBrandId
@@ -1161,7 +1336,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'BRAND_REMOVAL_RESOLVED',
         entityType: 'brand',
@@ -1181,9 +1356,9 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/brands/:id',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const id = String(req.params.id ?? '');
-      const result = catalogService.deleteBrand(id);
+      const result = await catalogService.deleteBrand(id);
       if (!result.ok) {
         res.status(result.status).json({
           ok: false,
@@ -1192,7 +1367,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
         });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'BRAND_DELETED',
         entityType: 'brand',
@@ -1207,18 +1382,18 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-types',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = SkinTypeInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid skin type.' });
         return;
       }
-      const result = catalogService.upsertSkinType(parsed.data);
+      const result = await catalogService.upsertSkinType(parsed.data);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'SKIN_TYPE_SAVED',
         entityType: 'skin_type',
@@ -1233,13 +1408,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-types/:id/products',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = TaxonomyAssignProductsSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid product selection.' });
         return;
       }
-      const result = catalogService.assignProductsToSkinType(
+      const result = await catalogService.assignProductsToSkinType(
         String(req.params.id ?? ''),
         parsed.data.productIds
       );
@@ -1255,8 +1430,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-types/:id',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
-      const result = catalogService.deleteSkinType(String(req.params.id ?? ''));
+    async (req: Request, res: Response) => {
+      const result = await catalogService.deleteSkinType(String(req.params.id ?? ''));
       if (!result.ok) {
         res.status(result.status).json({
           ok: false,
@@ -1273,18 +1448,18 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-concerns',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = SkinConcernInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid skin concern.' });
         return;
       }
-      const result = catalogService.upsertSkinConcern(parsed.data);
+      const result = await catalogService.upsertSkinConcern(parsed.data);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
       }
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'catalog',
         action: 'SKIN_CONCERN_SAVED',
         entityType: 'skin_concern',
@@ -1299,13 +1474,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-concerns/:id/products',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = TaxonomyAssignProductsSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid product selection.' });
         return;
       }
-      const result = catalogService.assignProductsToSkinConcern(
+      const result = await catalogService.assignProductsToSkinConcern(
         String(req.params.id ?? ''),
         parsed.data.productIds
       );
@@ -1321,8 +1496,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/skin-concerns/:id',
     authService.requireAdminAuth,
     authService.requirePermission('catalog.manage'),
-    (req: Request, res: Response) => {
-      const result = catalogService.deleteSkinConcern(String(req.params.id ?? ''));
+    async (req: Request, res: Response) => {
+      const result = await catalogService.deleteSkinConcern(String(req.params.id ?? ''));
       if (!result.ok) {
         res.status(result.status).json({
           ok: false,
@@ -1339,13 +1514,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/combos',
     authService.requireAdminAuth,
     authService.requirePermission('promotions.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = ComboInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid combo offer.' });
         return;
       }
-      res.json({ combo: catalogService.upsertCombo(parsed.data, authService.getActor(req)) });
+      res.json({ combo: await catalogService.upsertCombo(parsed.data, authService.getActor(req)) });
     }
   );
 
@@ -1353,8 +1528,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/combos/:id',
     authService.requireAdminAuth,
     authService.requirePermission('promotions.manage'),
-    (req: Request, res: Response) => {
-      const ok = catalogService.deleteCombo(String(req.params.id ?? ''), authService.getActor(req));
+    async (req: Request, res: Response) => {
+      const ok = await catalogService.deleteCombo(String(req.params.id ?? ''), authService.getActor(req));
       res.status(ok ? 200 : 404).json({ ok });
     }
   );
@@ -1363,13 +1538,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/promos',
     authService.requireAdminAuth,
     authService.requirePermission('promotions.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = PromoInputSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid promo.' });
         return;
       }
-      res.json({ promo: catalogService.upsertPromo(parsed.data, authService.getActor(req)) });
+      res.json({ promo: await catalogService.upsertPromo(parsed.data, authService.getActor(req)) });
     }
   );
 
@@ -1377,8 +1552,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/promos/:code',
     authService.requireAdminAuth,
     authService.requirePermission('promotions.manage'),
-    (req: Request, res: Response) => {
-      const ok = catalogService.deletePromo(String(req.params.code ?? ''), authService.getActor(req));
+    async (req: Request, res: Response) => {
+      const ok = await catalogService.deletePromo(String(req.params.code ?? ''), authService.getActor(req));
       res.status(ok ? 200 : 404).json({ ok });
     }
   );
@@ -1491,7 +1666,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
           res.status(result.status).json({ error: result.error });
           return;
         }
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'orders',
           action: 'ORDER_REFUND_PROCESSED',
           entityType: 'order',
@@ -1536,7 +1711,7 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
           res.status(result.status).json({ error: result.error });
           return;
         }
-        recordAdminAudit(req, {
+        await recordAdminAudit(req, {
           category: 'orders',
           action: 'ORDER_RETURN_PROCESSED',
           entityType: 'order',
@@ -1557,13 +1732,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/settings',
     authService.requireAdminAuth,
     requireAnyPermission(['settings.manage', 'website.manage']),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = SettingsUpdateSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings.' });
         return;
       }
-      const result = catalogService.updateSettings(parsed.data, authService.getActor(req));
+      const result = await catalogService.updateSettings(parsed.data, authService.getActor(req));
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
@@ -1578,13 +1753,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/reviews/:id',
     authService.requireAdminAuth,
     authService.requirePermission('reviews.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = ReviewModerationSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid review update.' });
         return;
       }
-      const result = catalogService.moderateReview(
+      const result = await catalogService.moderateReview(
         String(req.params.id ?? ''),
         parsed.data,
         authService.getActor(req)
@@ -1601,8 +1776,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/reviews/:id',
     authService.requireAdminAuth,
     authService.requirePermission('reviews.manage'),
-    (req: Request, res: Response) => {
-      const ok = catalogService.deleteReview(
+    async (req: Request, res: Response) => {
+      const ok = await catalogService.deleteReview(
         String(req.params.id ?? ''),
         authService.getActor(req)
       );
@@ -1614,13 +1789,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/customers/:id/status',
     authService.requireAdminAuth,
     authService.requirePermission('customers.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = CustomerAccountStatusSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid account status.' });
         return;
       }
-      const result = catalogService.updateCustomerAccountStatus(
+      const result = await catalogService.updateCustomerAccountStatus(
         String(req.params.id ?? ''),
         parsed.data.accountStatus,
         authService.getActor(req)
@@ -1646,13 +1821,13 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/users',
     authService.requireAdminAuth,
     authService.requirePermission('rbac.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = AdminUserUpsertSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid staff user details.' });
         return;
       }
-      const result = authService.upsertAdminUser(parsed.data, authService.getActor(req));
+      const result = await authService.upsertAdminUser(parsed.data, authService.getActor(req));
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;
@@ -1665,8 +1840,8 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/users/:id',
     authService.requireAdminAuth,
     authService.requirePermission('rbac.manage'),
-    (req: Request, res: Response) => {
-      const result = authService.deleteAdminUser(
+    async (req: Request, res: Response) => {
+      const result = await authService.deleteAdminUser(
         String(req.params.id ?? ''),
         authService.getActor(req)
       );
@@ -1682,16 +1857,20 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
     '/admin/roles/permissions',
     authService.requireAdminAuth,
     authService.requirePermission('rbac.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const parsed = RolePermissionsUpdateSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid role permissions payload.' });
         return;
       }
-      const result = authService.updateRolePermissions(
+      const result = await authService.updateRolePermissions(
         parsed.data.rolePermissions,
         authService.getActor(req)
       );
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
       res.json({ ok: true, rolePermissions: result.rolePermissions });
     }
   );
@@ -1719,17 +1898,23 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
       res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid file metadata.' });
       return;
     }
-    res.json(mediaStorageAdapter.createUploadDescriptor(parsed.data));
+    try {
+      res.json(mediaStorageAdapter.createUploadDescriptor(parsed.data));
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid media upload metadata.',
+      });
+    }
   });
 
   v1.post(
     '/admin/reset',
     authService.requireAdminAuth,
     authService.requirePermission('settings.manage'),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const actor = authService.getActor(req);
       repo.reset();
-      recordAdminAudit(req, {
+      await recordAdminAudit(req, {
         category: 'settings',
         action: 'STORE_RESET_TO_DEFAULT',
         entityType: 'store',
@@ -1740,6 +1925,111 @@ export function createApiApp(repo: IServerStoreRepository = new FileStoreReposit
   );
 
   app.use('/api/v1', v1);
+
+  // SEO Crawling & Dynamic Sitemap Routes
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    const origin = resolvePublicOrigin(
+      process.env.APP_URL,
+      req.get('host'),
+      req.protocol
+    );
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(buildRobotsTxt(origin));
+  });
+
+  let cachedSitemapVersion = -1;
+  let cachedSitemapOrigin = '';
+  let cachedSitemapXml = '';
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    const origin = resolvePublicOrigin(
+      process.env.APP_URL,
+      req.get('host'),
+      req.protocol
+    );
+    const version = catalogService.getCacheVersion();
+    const etag = `"jc-sitemap-${version}"`;
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+    res.setHeader('ETag', etag);
+    if (version !== -1 && req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+    if (
+      version === -1 ||
+      cachedSitemapVersion !== version ||
+      cachedSitemapOrigin !== origin ||
+      !cachedSitemapXml
+    ) {
+      cachedSitemapXml = buildSitemapXml(catalogService.getPublicStorefront(), origin);
+      cachedSitemapVersion = version;
+      cachedSitemapOrigin = origin;
+    }
+    res.send(cachedSitemapXml);
+  });
+
+  const renderStorefrontHtml = (
+    templateHtml: string,
+    req: Request,
+    res: Response
+  ): string => {
+    const origin = resolvePublicOrigin(
+      process.env.APP_URL,
+      req.get('host'),
+      req.protocol
+    );
+    const publicStorefront = catalogService.getPublicStorefront();
+    const localeParam =
+      typeof req.query?.lang === 'string' && req.query.lang.toLowerCase() === 'bn'
+        ? 'bn'
+        : 'en';
+    const seo = buildPageSeoPayload({
+      state: publicStorefront,
+      pathname: req.path || '/',
+      queryParams: req.query as Record<string, unknown>,
+      origin,
+      locale: localeParam,
+    });
+    if (seo.robots === 'noindex, nofollow') {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    } else {
+      const version = catalogService.getCacheVersion();
+      res.setHeader('ETag', `"jc-ssr-${version}-${seo.canonicalPath}"`);
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return injectSeoIntoHtmlTemplate(templateHtml, seo);
+  };
+  app.locals.renderStorefrontHtml = renderStorefrontHtml;
+
+  if (options?.enableStandaloneSsr) {
+    const fallbackTemplate = (() => {
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        if (fs.existsSync(indexPath)) {
+          return fs.readFileSync(indexPath, 'utf8');
+        }
+      } catch {
+        // Fallback to minimal HTML shell
+      }
+      return '<!doctype html><html lang="en"><head><meta charset="UTF-8" /><title>Juniha Care</title></head><body><div id="root"></div></body></html>';
+    })();
+
+    app.get('*', (req: Request, res: Response, next: NextFunction) => {
+      if (
+        req.path.startsWith('/api/') ||
+        req.path === '/robots.txt' ||
+        req.path === '/sitemap.xml' ||
+        /\.[a-z0-9]{2,6}$/i.test(req.path)
+      ) {
+        next();
+        return;
+      }
+      res.send(renderStorefrontHtml(fallbackTemplate, req, res));
+    });
+  }
 
   return app;
 }

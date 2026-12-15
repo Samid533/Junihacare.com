@@ -10,6 +10,11 @@ import {
   resolveRolePermissionsMap,
   resolveUserPermissions,
 } from '../../utils/rbacHelpers.ts';
+import {
+  ADMIN_SESSION_COOKIE,
+  CUSTOMER_SESSION_COOKIE,
+  parseCookies,
+} from '../middleware/security.ts';
 import type {
   AdminServerUser,
   IServerStoreRepository,
@@ -32,24 +37,31 @@ export interface AuthService {
   getAdminStatus(): { configured: boolean; envManaged: boolean };
   bootstrapAdminPassword(
     passcode: string
-  ):
+  ): Promise<
     | { ok: true; token: string; user: AdminUserPublic; permissions: AdminPermissionKey[] }
-    | { ok: false; error: string };
+    | { ok: false; error: string }
+  >;
   loginAdmin(
     passcode: string,
     clientKey: string
-  ):
+  ): Promise<
     | { ok: true; token: string; user: AdminUserPublic; permissions: AdminPermissionKey[] }
-    | { ok: false; error: string; status: number };
+    | { ok: false; error: string; status: number }
+  >;
   loginAdminWithEmail(
     email: string,
     password: string,
     clientKey: string
-  ):
+  ): Promise<
     | { ok: true; token: string; user: AdminUserPublic; permissions: AdminPermissionKey[] }
-    | { ok: false; error: string; status: number };
+    | { ok: false; error: string; status: number }
+  >;
   verifyToken(token: string): boolean;
   resolveAdminFromToken(token: string): AdminActor | null;
+  extractAdminTokenFromRequest(req: Request): string | null;
+  extractCustomerTokenFromRequest(req: Request): string | null;
+  resolveCustomerIdFromRequest(req: Request): string | null;
+  revokeToken(token: string): void;
   requireAdminAuth(req: Request, res: Response, next: NextFunction): void;
   requirePermission(
     permission: AdminPermissionKey
@@ -70,15 +82,18 @@ export interface AuthService {
       customPermissions?: AdminPermissionKey[];
     },
     actor: AdminActor
-  ): { ok: true; user: AdminUserPublic } | { ok: false; status: number; error: string };
+  ): Promise<{ ok: true; user: AdminUserPublic } | { ok: false; status: number; error: string }>;
   deleteAdminUser(
     userId: string,
     actor: AdminActor
-  ): { ok: true } | { ok: false; status: number; error: string };
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }>;
   updateRolePermissions(
     rolePermissions: Partial<Record<AdminRole, AdminPermissionKey[]>>,
     actor: AdminActor
-  ): { ok: true; rolePermissions: Record<AdminRole, AdminPermissionKey[]> };
+  ): Promise<
+    | { ok: true; rolePermissions: Record<AdminRole, AdminPermissionKey[]> }
+    | { ok: false; status: number; error: string }
+  >;
   issueCustomerToken(customerId: string): string;
   verifyCustomerToken(token: string): { customerId: string } | null;
 }
@@ -88,20 +103,55 @@ const RUNTIME_SIGNING_SECRET =
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+
 export function hashPasscode(passcode: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const derived = crypto
+    .scryptSync(passcode, salt, 64, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })
+    .toString('hex');
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived}`;
 }
 
 export function verifyPasscodeHash(passcode: string, stored: string): boolean {
+  if (!stored) return false;
+
+  if (stored.startsWith('scrypt$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 6) return false;
+    const n = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const salt = parts[4];
+    const expectedHex = parts[5];
+    if (!Number.isInteger(n) || !Number.isInteger(r) || !Number.isInteger(p) || !salt || !expectedHex) {
+      return false;
+    }
+    try {
+      const derived = crypto.scryptSync(passcode, salt, 64, { N: n, r, p });
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  // Backward compatibility for legacy salt:hash records
   const parts = stored.split(':');
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;
-  const derived = crypto.scryptSync(passcode, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(passcode, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 function timingSafeComparePlain(input: string, secret: string): boolean {
@@ -111,7 +161,7 @@ function timingSafeComparePlain(input: string, secret: string): boolean {
 }
 
 export function sanitizeAdminUser(user: AdminServerUser): AdminUserPublic {
-  const { passwordHash: _omit, ...safe } = user;
+  const { passwordHash: _omit, passwordChangedAt: _omitPwTs, ...safe } = user;
   return safe;
 }
 
@@ -120,6 +170,17 @@ const DEFAULT_OWNER_EMAIL = 'owner@junihacare.com';
 
 export function createAuthService(repo: IServerStoreRepository): AuthService {
   const failedAttempts = new Map<string, { count: number; lockUntil: number }>();
+  const revokedTokens = new Map<string, number>();
+
+  const pruneRevokedTokens = () => {
+    if (revokedTokens.size < 200) return;
+    const now = Date.now();
+    for (const [jti, exp] of revokedTokens.entries()) {
+      if (exp <= now) {
+        revokedTokens.delete(jti);
+      }
+    }
+  };
 
   const buildOwnerPublic = (
     lastLoginAt?: string,
@@ -139,14 +200,16 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     role: AdminRole;
     email: string;
   }): string => {
+    const now = Date.now();
     const payload = Buffer.from(
       JSON.stringify({
         kind: 'admin',
         sub: actor.id,
         role: actor.role,
         email: actor.email,
-        exp: Date.now() + 1000 * 60 * 60 * 12,
-        nonce: crypto.randomBytes(8).toString('hex'),
+        iat: now,
+        exp: now + 1000 * 60 * 60 * 12,
+        jti: crypto.randomBytes(16).toString('hex'),
       })
     ).toString('base64url');
     const sig = crypto
@@ -163,7 +226,9 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     sub?: string;
     role?: string;
     email?: string;
+    iat?: number;
     exp?: number;
+    jti?: string;
   } | null => {
     const parts = token.split('.');
     if (parts.length !== 2) return null;
@@ -185,15 +250,27 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
         sub?: string;
         role?: string;
         email?: string;
+        iat?: number;
         exp?: number;
+        jti?: string;
       };
       if (typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) {
+        return null;
+      }
+      if (decoded.jti && revokedTokens.has(decoded.jti)) {
         return null;
       }
       return decoded;
     } catch {
       return null;
     }
+  };
+
+  const revokeToken = (token: string): void => {
+    const decoded = decodeSignedToken(token);
+    if (!decoded || !decoded.jti || typeof decoded.exp !== 'number') return;
+    pruneRevokedTokens();
+    revokedTokens.set(decoded.jti, decoded.exp);
   };
 
   const resolveAdminFromToken = (token: string): AdminActor | null => {
@@ -212,6 +289,13 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
         (u) => u.id === DEFAULT_OWNER_ID
       );
       if (ownerRecord && !ownerRecord.active) return null;
+      if (
+        ownerRecord?.passwordChangedAt &&
+        typeof decoded.iat === 'number' &&
+        decoded.iat < Date.parse(ownerRecord.passwordChangedAt)
+      ) {
+        return null;
+      }
       const role: AdminRole = ownerRecord?.role ?? 'Super Admin';
       return {
         id: ownerRecord?.id ?? DEFAULT_OWNER_ID,
@@ -229,6 +313,13 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     if (decoded.sub) {
       const staff = (state.adminUsers ?? []).find((u) => u.id === decoded.sub);
       if (!staff || !staff.active) return null;
+      if (
+        staff.passwordChangedAt &&
+        typeof decoded.iat === 'number' &&
+        decoded.iat < Date.parse(staff.passwordChangedAt)
+      ) {
+        return null;
+      }
       return {
         id: staff.id,
         name: staff.name,
@@ -249,6 +340,28 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     return resolveAdminFromToken(token) !== null;
   };
 
+  const extractAdminTokenFromRequest = (req: Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice('Bearer '.length).trim();
+      if (bearer) return bearer;
+    }
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[ADMIN_SESSION_COOKIE]?.trim();
+    return cookieToken || null;
+  };
+
+  const extractCustomerTokenFromRequest = (req: Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice('Bearer '.length).trim();
+      if (bearer) return bearer;
+    }
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[CUSTOMER_SESSION_COOKIE]?.trim();
+    return cookieToken || null;
+  };
+
   const getAdminStatus = () => {
     const envPass = process.env.ADMIN_PASSCODE?.trim();
     if (envPass) {
@@ -261,7 +374,7 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     };
   };
 
-  const bootstrapAdminPassword = (passcode: string) => {
+  const bootstrapAdminPassword = async (passcode: string) => {
     const envPass = process.env.ADMIN_PASSCODE?.trim();
     if (envPass) {
       return {
@@ -269,67 +382,75 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
         error: 'Owner passcode is already configured via environment.',
       };
     }
-    const state = repo.read();
-    if (state.adminPasswordHash) {
-      return {
-        ok: false as const,
-        error: 'Owner passcode has already been claimed.',
+    return repo.transact<
+      | { ok: true; token: string; user: AdminUserPublic; permissions: AdminPermissionKey[] }
+      | { ok: false; error: string }
+    >((draft) => {
+      if (draft.adminPasswordHash) {
+        return {
+          commit: false,
+          result: {
+            ok: false as const,
+            error: 'Owner passcode has already been claimed.',
+          },
+        };
+      }
+      const now = new Date().toISOString();
+      const hashed = hashPasscode(passcode);
+      const existingUsers = draft.adminUsers ?? [];
+      const ownerExists = existingUsers.some((u) => u.id === DEFAULT_OWNER_ID);
+      const ownerUser: AdminServerUser = {
+        id: DEFAULT_OWNER_ID,
+        name: 'Store Owner',
+        email: DEFAULT_OWNER_EMAIL,
+        role: 'Super Admin',
+        active: true,
+        passwordHash: hashed,
+        passwordChangedAt: now,
+        lastLoginAt: now,
+        createdAt: now,
       };
-    }
-    const now = new Date().toISOString();
-    const hashed = hashPasscode(passcode);
-    const existingUsers = state.adminUsers ?? [];
-    const ownerExists = existingUsers.some((u) => u.id === DEFAULT_OWNER_ID);
-    const ownerUser: AdminServerUser = {
-      id: DEFAULT_OWNER_ID,
-      name: 'Store Owner',
-      email: DEFAULT_OWNER_EMAIL,
-      role: 'Super Admin',
-      active: true,
-      passwordHash: hashed,
-      lastLoginAt: now,
-      createdAt: now,
-    };
-    const nextUsers = ownerExists
-      ? existingUsers.map((u) => (u.id === DEFAULT_OWNER_ID ? ownerUser : u))
-      : [ownerUser, ...existingUsers];
+      const nextUsers = ownerExists
+        ? existingUsers.map((u) => (u.id === DEFAULT_OWNER_ID ? ownerUser : u))
+        : [ownerUser, ...existingUsers];
 
-    const nextState = {
-      ...state,
-      adminPasswordHash: hashed,
-      adminUsers: nextUsers,
-      rolePermissions: resolveRolePermissionsMap(state.rolePermissions),
-    };
-    appendAuditLogInState(nextState, {
-      actorId: ownerUser.id,
-      actorName: ownerUser.name,
-      actorEmail: ownerUser.email,
-      actorRole: ownerUser.role,
-      category: 'auth',
-      action: 'OWNER_PASSCODE_BOOTSTRAPPED',
-      entityType: 'admin_user',
-      entityId: ownerUser.id,
-      summary: 'Configured initial Super Admin owner passcode and workspace access.',
+      draft.adminPasswordHash = hashed;
+      draft.adminUsers = nextUsers;
+      draft.rolePermissions = resolveRolePermissionsMap(draft.rolePermissions);
+
+      appendAuditLogInState(draft, {
+        actorId: ownerUser.id,
+        actorName: ownerUser.name,
+        actorEmail: ownerUser.email,
+        actorRole: ownerUser.role,
+        category: 'auth',
+        action: 'OWNER_PASSCODE_BOOTSTRAPPED',
+        entityType: 'admin_user',
+        entityId: ownerUser.id,
+        summary: 'Configured initial Super Admin owner passcode and workspace access.',
+      });
+
+      const permissions = resolveUserPermissions(
+        'Super Admin',
+        draft.rolePermissions
+      );
+      return {
+        commit: true,
+        result: {
+          ok: true as const,
+          token: issueToken({
+            id: ownerUser.id,
+            role: ownerUser.role,
+            email: ownerUser.email,
+          }),
+          user: sanitizeAdminUser(ownerUser),
+          permissions,
+        },
+      };
     });
-    repo.write(nextState);
-
-    const permissions = resolveUserPermissions(
-      'Super Admin',
-      nextState.rolePermissions
-    );
-    return {
-      ok: true as const,
-      token: issueToken({
-        id: ownerUser.id,
-        role: ownerUser.role,
-        email: ownerUser.email,
-      }),
-      user: sanitizeAdminUser(ownerUser),
-      permissions,
-    };
   };
 
-  const recordFailedAttempt = (
+  const recordFailedAttempt = async (
     clientKey: string,
     emailAttempt: string | undefined,
     reason: string
@@ -341,18 +462,18 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
       count: nextCount >= 5 ? 0 : nextCount,
       lockUntil: nextCount >= 5 ? now + 30_000 : 0,
     });
-    const state = repo.read();
-    const nextState = { ...state };
-    appendAuditLogInState(nextState, {
-      actorName: emailAttempt ? emailAttempt : 'Unknown Staff',
-      actorEmail: emailAttempt,
-      actorRole: 'Unauthenticated',
-      category: 'auth',
-      action: 'ADMIN_LOGIN_FAILED',
-      entityType: 'session',
-      summary: reason,
+    await repo.transact((draft) => {
+      appendAuditLogInState(draft, {
+        actorName: emailAttempt ? emailAttempt : 'Unknown Staff',
+        actorEmail: emailAttempt,
+        actorRole: 'Unauthenticated',
+        category: 'auth',
+        action: 'ADMIN_LOGIN_FAILED',
+        entityType: 'session',
+        summary: reason,
+      });
+      return { commit: true, result: undefined };
     });
-    repo.write(nextState);
     return {
       ok: false as const,
       status: 401,
@@ -363,7 +484,7 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     };
   };
 
-  const loginAdmin = (passcode: string, clientKey: string) => {
+  const loginAdmin = async (passcode: string, clientKey: string) => {
     const now = Date.now();
     const record = failedAttempts.get(clientKey);
     if (record && record.lockUntil > now) {
@@ -396,63 +517,68 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     }
 
     failedAttempts.delete(clientKey);
-    const nowIso = new Date().toISOString();
-    const existingOwner = (state.adminUsers ?? []).find(
-      (u) => u.id === DEFAULT_OWNER_ID
-    );
-    const ownerPublic: AdminUserPublic = existingOwner
-      ? { ...sanitizeAdminUser(existingOwner), lastLoginAt: nowIso }
-      : buildOwnerPublic(nowIso, nowIso);
-    const roleMap = resolveRolePermissionsMap(state.rolePermissions);
-    const permissions = resolveUserPermissions(
-      ownerPublic.role,
-      roleMap,
-      ownerPublic.customPermissions
-    );
+    return repo.transact<{
+      ok: true;
+      token: string;
+      user: AdminUserPublic;
+      permissions: AdminPermissionKey[];
+    }>((draft) => {
+      const nowIso = new Date().toISOString();
+      const existingOwner = (draft.adminUsers ?? []).find(
+        (u) => u.id === DEFAULT_OWNER_ID
+      );
+      const ownerPublic: AdminUserPublic = existingOwner
+        ? { ...sanitizeAdminUser(existingOwner), lastLoginAt: nowIso }
+        : buildOwnerPublic(nowIso, nowIso);
+      const roleMap = resolveRolePermissionsMap(draft.rolePermissions);
+      const permissions = resolveUserPermissions(
+        ownerPublic.role,
+        roleMap,
+        ownerPublic.customPermissions
+      );
 
-    const nextUsers = existingOwner
-      ? (state.adminUsers ?? []).map((u) =>
-          u.id === DEFAULT_OWNER_ID ? { ...u, lastLoginAt: nowIso } : u
-        )
-      : [
-          {
-            ...ownerPublic,
-            passwordHash: state.adminPasswordHash ?? '',
-          },
-          ...(state.adminUsers ?? []),
-        ];
+      draft.adminUsers = existingOwner
+        ? (draft.adminUsers ?? []).map((u) =>
+            u.id === DEFAULT_OWNER_ID ? { ...u, lastLoginAt: nowIso } : u
+          )
+        : [
+            {
+              ...ownerPublic,
+              passwordHash: draft.adminPasswordHash ?? '',
+            },
+            ...(draft.adminUsers ?? []),
+          ];
+      draft.rolePermissions = roleMap;
 
-    const nextState = {
-      ...state,
-      adminUsers: nextUsers,
-      rolePermissions: roleMap,
-    };
-    appendAuditLogInState(nextState, {
-      actorId: ownerPublic.id,
-      actorName: ownerPublic.name,
-      actorEmail: ownerPublic.email,
-      actorRole: ownerPublic.role,
-      category: 'auth',
-      action: 'ADMIN_LOGIN',
-      entityType: 'session',
-      entityId: ownerPublic.id,
-      summary: `${ownerPublic.name} signed in via owner passcode.`,
+      appendAuditLogInState(draft, {
+        actorId: ownerPublic.id,
+        actorName: ownerPublic.name,
+        actorEmail: ownerPublic.email,
+        actorRole: ownerPublic.role,
+        category: 'auth',
+        action: 'ADMIN_LOGIN',
+        entityType: 'session',
+        entityId: ownerPublic.id,
+        summary: `${ownerPublic.name} signed in via owner passcode.`,
+      });
+
+      return {
+        commit: true,
+        result: {
+          ok: true as const,
+          token: issueToken({
+            id: ownerPublic.id,
+            role: ownerPublic.role,
+            email: ownerPublic.email,
+          }),
+          user: ownerPublic,
+          permissions,
+        },
+      };
     });
-    repo.write(nextState);
-
-    return {
-      ok: true as const,
-      token: issueToken({
-        id: ownerPublic.id,
-        role: ownerPublic.role,
-        email: ownerPublic.email,
-      }),
-      user: ownerPublic,
-      permissions,
-    };
   };
 
-  const loginAdminWithEmail = (
+  const loginAdminWithEmail = async (
     email: string,
     password: string,
     clientKey: string
@@ -474,7 +600,6 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
       (u) => u.email.trim().toLowerCase() === cleanEmail
     );
 
-    // Also allow owner@junihacare.com to log in with env/bootstrap owner passcode if not yet in adminUsers
     if (
       !staff &&
       cleanEmail === DEFAULT_OWNER_EMAIL &&
@@ -517,37 +642,49 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     }
 
     failedAttempts.delete(clientKey);
-    const nowIso = new Date().toISOString();
-    const roleMap = resolveRolePermissionsMap(state.rolePermissions);
-    const permissions = resolveUserPermissions(
-      staff.role,
-      roleMap,
-      staff.customPermissions
-    );
+    return repo.transact<
+      | { ok: true; token: string; user: AdminUserPublic; permissions: AdminPermissionKey[] }
+      | { ok: false; status: number; error: string }
+    >((draft) => {
+      const target = (draft.adminUsers ?? []).find((u) => u.id === staff.id);
+      if (!target || !target.active) {
+        return {
+          commit: false,
+          result: { ok: false as const, status: 403, error: 'Account unavailable.' },
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const roleMap = resolveRolePermissionsMap(draft.rolePermissions);
+      const permissions = resolveUserPermissions(
+        target.role,
+        roleMap,
+        target.customPermissions
+      );
+      target.lastLoginAt = nowIso;
+      draft.rolePermissions = roleMap;
 
-    const nextUsers = (state.adminUsers ?? []).map((u) =>
-      u.id === staff.id ? { ...u, lastLoginAt: nowIso } : u
-    );
-    const nextState = { ...state, adminUsers: nextUsers, rolePermissions: roleMap };
-    appendAuditLogInState(nextState, {
-      actorId: staff.id,
-      actorName: staff.name,
-      actorEmail: staff.email,
-      actorRole: staff.role,
-      category: 'auth',
-      action: 'STAFF_LOGIN',
-      entityType: 'admin_user',
-      entityId: staff.id,
-      summary: `${staff.name} (${staff.role}) signed in to staff dashboard.`,
+      appendAuditLogInState(draft, {
+        actorId: target.id,
+        actorName: target.name,
+        actorEmail: target.email,
+        actorRole: target.role,
+        category: 'auth',
+        action: 'STAFF_LOGIN',
+        entityType: 'admin_user',
+        entityId: target.id,
+        summary: `${target.name} (${target.role}) signed in to staff dashboard.`,
+      });
+
+      return {
+        commit: true,
+        result: {
+          ok: true as const,
+          token: issueToken({ id: target.id, role: target.role, email: target.email }),
+          user: { ...sanitizeAdminUser(target), lastLoginAt: nowIso },
+          permissions,
+        },
+      };
     });
-    repo.write(nextState);
-
-    return {
-      ok: true as const,
-      token: issueToken({ id: staff.id, role: staff.role, email: staff.email }),
-      user: { ...sanitizeAdminUser(staff), lastLoginAt: nowIso },
-      permissions,
-    };
   };
 
   const requireAdminAuth = (
@@ -555,12 +692,11 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     res: Response,
     next: NextFunction
   ): void => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Unauthorized: Bearer token required.' });
+    const token = extractAdminTokenFromRequest(req);
+    if (!token) {
+      res.status(401).json({ error: 'Unauthorized: Staff sign-in required.' });
       return;
     }
-    const token = authHeader.slice('Bearer '.length).trim();
     const actor = resolveAdminFromToken(token);
     if (!actor) {
       res
@@ -593,15 +729,17 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
   };
 
   const getActor = (req: Request): AdminActor => {
-    const actor = (req as AdminAuthenticatedRequest).adminActor;
-    if (actor) return actor;
-    return {
-      id: DEFAULT_OWNER_ID,
-      name: 'Store Owner',
-      email: DEFAULT_OWNER_EMAIL,
-      role: 'Super Admin',
-      permissions: resolveUserPermissions('Super Admin'),
-    };
+    const actor =
+      (req as AdminAuthenticatedRequest).adminActor ||
+      (resLocalsActor(req));
+    if (!actor) {
+      throw new Error('Unauthorized: Authenticated admin actor context is missing.');
+    }
+    return actor;
+  };
+
+  const resLocalsActor = (req: Request): AdminActor | undefined => {
+    return (req.res?.locals?.adminActor as AdminActor | undefined) ?? undefined;
   };
 
   const listAdminUsers = () => {
@@ -617,7 +755,7 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     return { users, rolePermissions };
   };
 
-  const upsertAdminUser = (
+  const upsertAdminUser = async (
     input: {
       id?: string;
       name: string;
@@ -628,101 +766,145 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
       customPermissions?: AdminPermissionKey[];
     },
     actor: AdminActor
-  ): { ok: true; user: AdminUserPublic } | { ok: false; status: number; error: string } => {
-    const state = repo.read();
-    const cleanEmail = input.email.trim().toLowerCase();
-    const existingList = state.adminUsers ?? [];
-    const targetId = input.id?.trim();
-    const existing = targetId
-      ? existingList.find((u) => u.id === targetId)
-      : undefined;
+  ): Promise<{ ok: true; user: AdminUserPublic } | { ok: false; status: number; error: string }> => {
+    return repo.transact<
+      { ok: true; user: AdminUserPublic } | { ok: false; status: number; error: string }
+    >((draft) => {
+      const cleanEmail = input.email.trim().toLowerCase();
+      const existingList = draft.adminUsers ?? [];
+      const targetId = input.id?.trim();
+      const existing = targetId
+        ? existingList.find((u) => u.id === targetId)
+        : undefined;
 
-    const emailConflict = existingList.find(
-      (u) => u.email.trim().toLowerCase() === cleanEmail && u.id !== targetId
-    );
-    if (emailConflict) {
-      return {
-        ok: false,
-        status: 409,
-        error: `Email ${cleanEmail} is already assigned to ${emailConflict.name}.`,
-      };
-    }
+      // Privilege escalation guards
+      if (actor.role !== 'Super Admin') {
+        if (input.role === 'Super Admin') {
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              status: 403,
+              error: 'Forbidden: Only a Super Admin can create or assign the Super Admin role.',
+            },
+          };
+        }
+        if (existing && existing.role === 'Super Admin') {
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              status: 403,
+              error: 'Forbidden: Only a Super Admin can modify a Super Admin account.',
+            },
+          };
+        }
+        if (
+          input.customPermissions?.some(
+            (p) => p === 'rbac.manage' || p === 'settings.manage'
+          )
+        ) {
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              status: 403,
+              error: 'Forbidden: You cannot grant elevated system or RBAC permissions.',
+            },
+          };
+        }
+      }
 
-    if (!existing && (!input.password || input.password.length < 6)) {
-      return {
-        ok: false,
-        status: 400,
-        error: 'A password of at least 6 characters is required for new staff users.',
-      };
-    }
-
-    // Protect last active Super Admin
-    if (existing && existing.role === 'Super Admin') {
-      const otherActiveSuperAdmins = existingList.filter(
-        (u) => u.id !== existing.id && u.role === 'Super Admin' && u.active
+      const emailConflict = existingList.find(
+        (u) => u.email.trim().toLowerCase() === cleanEmail && u.id !== targetId
       );
-      if (
-        otherActiveSuperAdmins.length === 0 &&
-        (input.role !== 'Super Admin' || !input.active)
-      ) {
+      if (emailConflict) {
         return {
-          ok: false,
-          status: 409,
-          error: 'At least one active Super Admin account must remain enabled.',
+          commit: false,
+          result: {
+            ok: false,
+            status: 409,
+            error: `Email ${cleanEmail} is already assigned to ${emailConflict.name}.`,
+          },
         };
       }
-    }
 
-    const now = new Date().toISOString();
-    const nextUser: AdminServerUser = {
-      id: existing?.id ?? `adm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      name: input.name.trim(),
-      email: cleanEmail,
-      role: input.role,
-      active: input.active,
-      customPermissions:
-        input.role === 'Super Admin' ? undefined : input.customPermissions,
-      passwordHash:
-        input.password && input.password.trim()
-          ? hashPasscode(input.password)
+      if (!existing && (!input.password || input.password.length < 6)) {
+        return {
+          commit: false,
+          result: {
+            ok: false,
+            status: 400,
+            error: 'A password of at least 6 characters is required for new staff users.',
+          },
+        };
+      }
+
+      // Protect last active Super Admin
+      if (existing && existing.role === 'Super Admin') {
+        const otherActiveSuperAdmins = existingList.filter(
+          (u) => u.id !== existing.id && u.role === 'Super Admin' && u.active
+        );
+        if (
+          otherActiveSuperAdmins.length === 0 &&
+          (input.role !== 'Super Admin' || !input.active)
+        ) {
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              status: 409,
+              error: 'At least one active Super Admin account must remain enabled.',
+            },
+          };
+        }
+      }
+
+      const now = new Date().toISOString();
+      const hasPasswordUpdate = Boolean(input.password && input.password.trim());
+      const nextUser: AdminServerUser = {
+        id: existing?.id ?? `adm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name: input.name.trim(),
+        email: cleanEmail,
+        role: input.role,
+        active: input.active,
+        customPermissions:
+          input.role === 'Super Admin' ? undefined : input.customPermissions,
+        passwordHash: hasPasswordUpdate
+          ? hashPasscode(input.password!)
           : existing?.passwordHash ?? '',
-      lastLoginAt: existing?.lastLoginAt,
-      createdAt: existing?.createdAt ?? now,
-    };
+        passwordChangedAt: hasPasswordUpdate ? now : existing?.passwordChangedAt,
+        lastLoginAt: existing?.lastLoginAt,
+        createdAt: existing?.createdAt ?? now,
+      };
 
-    const nextUsers = existing
-      ? existingList.map((u) => (u.id === nextUser.id ? nextUser : u))
-      : [...existingList, nextUser];
+      draft.adminUsers = existing
+        ? existingList.map((u) => (u.id === nextUser.id ? nextUser : u))
+        : [...existingList, nextUser];
+      if (nextUser.id === DEFAULT_OWNER_ID && hasPasswordUpdate) {
+        draft.adminPasswordHash = nextUser.passwordHash;
+      }
 
-    const nextState = {
-      ...state,
-      adminUsers: nextUsers,
-      adminPasswordHash:
-        nextUser.id === DEFAULT_OWNER_ID && input.password
-          ? nextUser.passwordHash
-          : state.adminPasswordHash,
-    };
+      appendAuditLogInState(draft, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        category: 'rbac',
+        action: existing ? 'STAFF_USER_UPDATED' : 'STAFF_USER_CREATED',
+        entityType: 'admin_user',
+        entityId: nextUser.id,
+        summary: `${existing ? 'Updated' : 'Created'} staff user ${nextUser.name} (${nextUser.email}) as ${nextUser.role} (${nextUser.active ? 'active' : 'inactive'}).`,
+      });
 
-    appendAuditLogInState(nextState, {
-      actorId: actor.id,
-      actorName: actor.name,
-      actorEmail: actor.email,
-      actorRole: actor.role,
-      category: 'rbac',
-      action: existing ? 'STAFF_USER_UPDATED' : 'STAFF_USER_CREATED',
-      entityType: 'admin_user',
-      entityId: nextUser.id,
-      summary: `${existing ? 'Updated' : 'Created'} staff user ${nextUser.name} (${nextUser.email}) as ${nextUser.role} (${nextUser.active ? 'active' : 'inactive'}).`,
+      return { commit: true, result: { ok: true, user: sanitizeAdminUser(nextUser) } };
     });
-    repo.write(nextState);
-
-    return { ok: true, user: sanitizeAdminUser(nextUser) };
   };
 
-  const deleteAdminUser = (
+  const deleteAdminUser = async (
     userId: string,
     actor: AdminActor
-  ): { ok: true } | { ok: false; status: number; error: string } => {
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
     if (userId === DEFAULT_OWNER_ID) {
       return {
         ok: false,
@@ -730,82 +912,123 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
         error: 'The primary Store Owner Super Admin account cannot be deleted.',
       };
     }
-    const state = repo.read();
-    const existingList = state.adminUsers ?? [];
-    const target = existingList.find((u) => u.id === userId);
-    if (!target) {
-      return { ok: false, status: 404, error: 'Staff user not found.' };
-    }
-    if (target.id === actor.id) {
-      return {
-        ok: false,
-        status: 409,
-        error: 'You cannot delete your own active admin account.',
-      };
-    }
-    if (target.role === 'Super Admin' && target.active) {
-      const otherSuper = existingList.filter(
-        (u) => u.id !== target.id && u.role === 'Super Admin' && u.active
-      );
-      if (otherSuper.length === 0) {
+    return repo.transact<
+      { ok: true } | { ok: false; status: number; error: string }
+    >((draft) => {
+      const existingList = draft.adminUsers ?? [];
+      const target = existingList.find((u) => u.id === userId);
+      if (!target) {
         return {
-          ok: false,
-          status: 409,
-          error: 'Cannot remove the last active Super Admin account.',
+          commit: false,
+          result: { ok: false, status: 404, error: 'Staff user not found.' },
         };
       }
-    }
+      if (target.role === 'Super Admin' && actor.role !== 'Super Admin') {
+        return {
+          commit: false,
+          result: {
+            ok: false,
+            status: 403,
+            error: 'Forbidden: Only a Super Admin can delete a Super Admin account.',
+          },
+        };
+      }
+      if (target.id === actor.id) {
+        return {
+          commit: false,
+          result: {
+            ok: false,
+            status: 409,
+            error: 'You cannot delete your own active admin account.',
+          },
+        };
+      }
+      if (target.role === 'Super Admin' && target.active) {
+        const otherSuper = existingList.filter(
+          (u) => u.id !== target.id && u.role === 'Super Admin' && u.active
+        );
+        if (otherSuper.length === 0) {
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              status: 409,
+              error: 'Cannot remove the last active Super Admin account.',
+            },
+          };
+        }
+      }
 
-    const nextState = {
-      ...state,
-      adminUsers: existingList.filter((u) => u.id !== userId),
-    };
-    appendAuditLogInState(nextState, {
-      actorId: actor.id,
-      actorName: actor.name,
-      actorEmail: actor.email,
-      actorRole: actor.role,
-      category: 'rbac',
-      action: 'STAFF_USER_DELETED',
-      entityType: 'admin_user',
-      entityId: target.id,
-      summary: `Removed staff account ${target.name} (${target.email}).`,
+      draft.adminUsers = existingList.filter((u) => u.id !== userId);
+      appendAuditLogInState(draft, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        category: 'rbac',
+        action: 'STAFF_USER_DELETED',
+        entityType: 'admin_user',
+        entityId: target.id,
+        summary: `Removed staff account ${target.name} (${target.email}).`,
+      });
+      return { commit: true, result: { ok: true } };
     });
-    repo.write(nextState);
-    return { ok: true };
   };
 
-  const updateRolePermissions = (
+  const updateRolePermissions = async (
     incoming: Partial<Record<AdminRole, AdminPermissionKey[]>>,
     actor: AdminActor
-  ) => {
-    const state = repo.read();
-    const nextMap = resolveRolePermissionsMap(incoming);
-    const nextState = {
-      ...state,
-      rolePermissions: nextMap,
-    };
-    appendAuditLogInState(nextState, {
-      actorId: actor.id,
-      actorName: actor.name,
-      actorEmail: actor.email,
-      actorRole: actor.role,
-      category: 'rbac',
-      action: 'ROLE_PERMISSIONS_UPDATED',
-      entityType: 'role_permissions',
-      summary: 'Updated staff role permission matrix.',
+  ): Promise<
+    | { ok: true; rolePermissions: Record<AdminRole, AdminPermissionKey[]> }
+    | { ok: false; status: number; error: string }
+  > => {
+    if (actor.role !== 'Super Admin') {
+      if (incoming['Super Admin'] !== undefined) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Forbidden: Only a Super Admin can modify Super Admin permissions.',
+        };
+      }
+      for (const perms of Object.values(incoming)) {
+        if (Array.isArray(perms) && perms.includes('rbac.manage')) {
+          return {
+            ok: false,
+            status: 403,
+            error: 'Forbidden: Non-Super Admin staff cannot grant rbac.manage to roles.',
+          };
+        }
+      }
+    }
+    return repo.transact<
+      | { ok: true; rolePermissions: Record<AdminRole, AdminPermissionKey[]> }
+      | { ok: false; status: number; error: string }
+    >((draft) => {
+      const nextMap = resolveRolePermissionsMap(incoming);
+      draft.rolePermissions = nextMap;
+      appendAuditLogInState(draft, {
+        actorId: actor.id,
+        actorName: actor.name,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        category: 'rbac',
+        action: 'ROLE_PERMISSIONS_UPDATED',
+        entityType: 'role_permissions',
+        summary: 'Updated staff role permission matrix.',
+      });
+      return { commit: true, result: { ok: true as const, rolePermissions: nextMap } };
     });
-    repo.write(nextState);
-    return { ok: true as const, rolePermissions: nextMap };
   };
 
   const issueCustomerToken = (customerId: string): string => {
+    const now = Date.now();
     const payload = Buffer.from(
       JSON.stringify({
         kind: 'customer',
         sub: customerId,
-        exp: Date.now() + 1000 * 60 * 60 * 24 * 14,
-        nonce: crypto.randomBytes(8).toString('hex'),
+        iat: now,
+        exp: now + 1000 * 60 * 60 * 24 * 14,
+        jti: crypto.randomBytes(16).toString('hex'),
       })
     ).toString('base64url');
     const sig = crypto
@@ -820,7 +1043,26 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     if (!decoded || decoded.kind !== 'customer' || !decoded.sub) {
       return null;
     }
+    const state = repo.read();
+    const customer = state.customers.find((c) => c.id === decoded.sub);
+    if (!customer) return null;
+    if (customer.accountStatus && customer.accountStatus !== 'active') {
+      return null;
+    }
+    if (
+      customer.passwordChangedAt &&
+      typeof decoded.iat === 'number' &&
+      decoded.iat < Date.parse(customer.passwordChangedAt)
+    ) {
+      return null;
+    }
     return { customerId: decoded.sub };
+  };
+
+  const resolveCustomerIdFromRequest = (req: Request): string | null => {
+    const token = extractCustomerTokenFromRequest(req);
+    if (!token) return null;
+    return verifyCustomerToken(token)?.customerId ?? null;
   };
 
   return {
@@ -830,6 +1072,10 @@ export function createAuthService(repo: IServerStoreRepository): AuthService {
     loginAdminWithEmail,
     verifyToken,
     resolveAdminFromToken,
+    extractAdminTokenFromRequest,
+    extractCustomerTokenFromRequest,
+    resolveCustomerIdFromRequest,
+    revokeToken,
     requireAdminAuth,
     requirePermission,
     getActor,

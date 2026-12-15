@@ -183,8 +183,20 @@ function parseRouteFromPathname(pathname: string): {
   brandSlug: string | null;
   skinTypeSlug: string | null;
   skinConcernSlug: string | null;
+  productSlug: string | null;
 } {
   const clean = pathname.replace(/\/+$/, '') || '/';
+  const prodMatch = /^\/products\/([^/]+)$/i.exec(clean);
+  if (prodMatch) {
+    return {
+      view: 'shop',
+      categorySlug: null,
+      brandSlug: null,
+      skinTypeSlug: null,
+      skinConcernSlug: null,
+      productSlug: decodeURIComponent(prodMatch[1]).toLowerCase(),
+    };
+  }
   const catMatch = /^\/categories\/([^/]+)$/i.exec(clean);
   if (catMatch) {
     return {
@@ -193,6 +205,7 @@ function parseRouteFromPathname(pathname: string): {
       brandSlug: null,
       skinTypeSlug: null,
       skinConcernSlug: null,
+      productSlug: null,
     };
   }
   const brandMatch = /^\/brands\/([^/]+)$/i.exec(clean);
@@ -203,6 +216,7 @@ function parseRouteFromPathname(pathname: string): {
       brandSlug: decodeURIComponent(brandMatch[1]).toLowerCase(),
       skinTypeSlug: null,
       skinConcernSlug: null,
+      productSlug: null,
     };
   }
   const skinTypeMatch = /^\/skin-types\/([^/]+)$/i.exec(clean);
@@ -213,6 +227,7 @@ function parseRouteFromPathname(pathname: string): {
       brandSlug: null,
       skinTypeSlug: decodeURIComponent(skinTypeMatch[1]).toLowerCase(),
       skinConcernSlug: null,
+      productSlug: null,
     };
   }
   const skinConcernMatch = /^\/skin-concerns\/([^/]+)$/i.exec(clean);
@@ -223,6 +238,7 @@ function parseRouteFromPathname(pathname: string): {
       brandSlug: null,
       skinTypeSlug: null,
       skinConcernSlug: decodeURIComponent(skinConcernMatch[1]).toLowerCase(),
+      productSlug: null,
     };
   }
   const simple = SIMPLE_PATH_TO_VIEW[clean.toLowerCase()];
@@ -233,6 +249,7 @@ function parseRouteFromPathname(pathname: string): {
       brandSlug: null,
       skinTypeSlug: null,
       skinConcernSlug: null,
+      productSlug: null,
     };
   }
   return {
@@ -241,6 +258,7 @@ function parseRouteFromPathname(pathname: string): {
     brandSlug: null,
     skinTypeSlug: null,
     skinConcernSlug: null,
+    productSlug: null,
   };
 }
 
@@ -632,6 +650,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             brandSlug: null,
             skinTypeSlug: null,
             skinConcernSlug: null,
+            productSlug: null,
           },
     []
   );
@@ -720,7 +739,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [filters, setFilters] = useState<CatalogFilters>(DEFAULT_FILTERS);
   const [savedOnly, setSavedOnly] = useState(false);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [pendingProductSlug, setPendingProductSlug] = useState<string | null>(
+    initialRoute.productSlug
+  );
   const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
+  const returnPathBeforeProductRef = useRef<string>('/shop');
+  const productsRef = useRef<Product[]>(products);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [trackedOrderQuery, setTrackedOrderQuery] = useState('JC-1042');
@@ -755,7 +782,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Listen to browser back/forward history changes for /categories/[slug], /brands/[slug], and storefront routes
+  // Resolve deep-linked /products/:slug once catalog products hydrate
+  useEffect(() => {
+    if (!pendingProductSlug) return;
+    const matched = products.find(
+      (p) => p.slug.toLowerCase() === pendingProductSlug.toLowerCase()
+    );
+    if (matched) {
+      setSelectedProductId(matched.id);
+      setPendingProductSlug(null);
+    } else if (!isCatalogLoading) {
+      setPendingProductSlug(null);
+    }
+  }, [pendingProductSlug, products, isCatalogLoading]);
+
+  // Listen to browser back/forward history changes for /products/[slug], /categories/[slug], /brands/[slug], and storefront routes
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseRouteFromPathname(window.location.pathname);
@@ -764,6 +805,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setSelectedBrandSlug(parsed.brandSlug);
       setSelectedSkinTypeSlug(parsed.skinTypeSlug);
       setSelectedSkinConcernSlug(parsed.skinConcernSlug);
+      if (parsed.productSlug) {
+        const matched = productsRef.current.find(
+          (p) => p.slug.toLowerCase() === parsed.productSlug
+        );
+        if (matched) {
+          setSelectedProductId(matched.id);
+          setPendingProductSlug(null);
+        } else {
+          setPendingProductSlug(parsed.productSlug);
+        }
+      } else {
+        setSelectedProductId(null);
+        setPreviewProduct(null);
+        setPendingProductSlug(null);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -907,46 +963,65 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const hydrateInitialSessionAndCart = async () => {
       if (activeCustomer) {
-        if (activeCustomer.hasPassword) {
-          // Accounts with password protection require interactive sign-in; keep profile hydrated only if passwordless
-          return;
-        }
         try {
-          const res = await apiClient.signInCustomer(activeCustomer.phone);
-          if (cancelled) return;
-          setActiveCustomer(res.customer);
-          setCustomerOrders(res.orders);
-          if (res.token) setCustomerToken(res.token);
+          let resolvedToken = customerToken;
+          let meRes: { customer: CustomerAccount; orders: Order[]; token?: string };
           try {
-            window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
+            meRes = await apiClient.fetchCustomerMe(customerToken);
+          } catch (meErr) {
+            if (
+              !activeCustomer.hasPassword &&
+              meErr instanceof ApiError &&
+              (meErr.status === 401 || meErr.status === 403)
+            ) {
+              meRes = await apiClient.signInCustomer(activeCustomer.phone);
+              if (meRes.token) {
+                resolvedToken = meRes.token;
+              }
+            } else {
+              throw meErr;
+            }
+          }
+          if (cancelled) return;
+          setActiveCustomer(meRes.customer);
+          setCustomerOrders(meRes.orders);
+          if (meRes.token) setCustomerToken(meRes.token);
+          try {
+            window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(meRes.customer));
           } catch {
             // Ignore storage errors
           }
           const activeZones = getActiveDeliveryZones(settings);
           const customerZoneValid = activeZones.some(
-            (z) => z.name.toLowerCase() === res.customer.savedZone.toLowerCase()
+            (z) => z.name.toLowerCase() === meRes.customer.savedZone.toLowerCase()
           );
           if (customerZoneValid) {
-            setSelectedDeliveryZone(res.customer.savedZone);
+            setSelectedDeliveryZone(meRes.customer.savedZone);
           }
 
-          const serverCartRes = await apiClient.getServerCart({
-            customerId: res.customer.id,
-            customerPhone: res.customer.phone,
-            deliveryZone: customerZoneValid ? res.customer.savedZone : undefined,
-          });
+          const serverCartRes = await apiClient.getServerCart(
+            {
+              customerId: meRes.customer.id,
+              customerPhone: meRes.customer.phone,
+              deliveryZone: customerZoneValid ? meRes.customer.savedZone : undefined,
+            },
+            resolvedToken
+          );
           if (cancelled) return;
 
           if (serverCartRes.validation.items.length > 0) {
             setCart(serverCartRes.validation.items);
             setCartValidation(serverCartRes.validation);
           } else if (cartRef.current.length > 0) {
-            const savedRes = await apiClient.saveServerCart({
-              items: cartRef.current,
-              customerId: res.customer.id,
-              customerPhone: res.customer.phone,
-              deliveryZone: customerZoneValid ? res.customer.savedZone : undefined,
-            });
+            const savedRes = await apiClient.saveServerCart(
+              {
+                items: cartRef.current,
+                customerId: meRes.customer.id,
+                customerPhone: meRes.customer.phone,
+                deliveryZone: customerZoneValid ? meRes.customer.savedZone : undefined,
+              },
+              resolvedToken
+            );
             if (!cancelled) {
               setCart(savedRes.validation.items);
               setCartValidation(savedRes.validation);
@@ -955,6 +1030,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } catch (err) {
           if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
             setActiveCustomer(null);
+            setCustomerToken(null);
             setCustomerOrders([]);
             try {
               window.localStorage.removeItem(CUSTOMER_PROFILE_KEY);
@@ -1390,13 +1466,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         try {
-          const mergedRes = await apiClient.mergeCart({
-            guestSessionId,
-            guestItems: cartRef.current,
-            customerId: res.customer.id,
-            customerPhone: res.customer.phone,
-            deliveryZone: zoneForCustomer,
-          });
+          const mergedRes = await apiClient.mergeCart(
+            {
+              guestSessionId,
+              guestItems: cartRef.current,
+              customerId: res.customer.id,
+              customerPhone: res.customer.phone,
+              deliveryZone: zoneForCustomer,
+            },
+            res.token
+          );
           setCart(mergedRes.validation.items);
           setCartValidation(mergedRes.validation);
           if (mergedRes.validation.warnings.length > 0) {
@@ -1453,13 +1532,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         try {
-          const mergedRes = await apiClient.mergeCart({
-            guestSessionId,
-            guestItems: cartRef.current,
-            customerId: res.customer.id,
-            customerPhone: res.customer.phone,
-            deliveryZone: zoneForCustomer,
-          });
+          const mergedRes = await apiClient.mergeCart(
+            {
+              guestSessionId,
+              guestItems: cartRef.current,
+              customerId: res.customer.id,
+              customerPhone: res.customer.phone,
+              deliveryZone: zoneForCustomer,
+            },
+            res.token
+          );
           setCart(mergedRes.validation.items);
           setCartValidation(mergedRes.validation);
         } catch {
@@ -1496,6 +1578,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           customerToken
         );
         setActiveCustomer(res.customer);
+        if (res.token) setCustomerToken(res.token);
         try {
           window.localStorage.setItem(CUSTOMER_PROFILE_KEY, JSON.stringify(res.customer));
         } catch {
@@ -1567,7 +1650,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await apiClient.upsertCustomerAddress(
           activeCustomer.id,
           activeCustomer.phone,
-          address
+          address,
+          customerToken
         );
         setActiveCustomer(res.customer);
         try {
@@ -1583,7 +1667,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [activeCustomer, showToast]
+    [activeCustomer, customerToken, showToast]
   );
 
   const deleteCustomerAddress = useCallback(
@@ -1593,7 +1677,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const res = await apiClient.deleteCustomerAddress(
           activeCustomer.id,
           activeCustomer.phone,
-          addressId
+          addressId,
+          customerToken
         );
         setActiveCustomer(res.customer);
         try {
@@ -1609,10 +1694,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [activeCustomer, showToast]
+    [activeCustomer, customerToken, showToast]
   );
 
   const signOutCustomer = useCallback(() => {
+    void apiClient.logoutCustomer(customerToken).catch(() => {});
     setActiveCustomer(null);
     setCustomerToken(null);
     setCustomerOrders([]);
@@ -1632,7 +1718,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setCartValidation(null);
       });
     showToast('Signed out of customer account');
-  }, [guestSessionId, showToast]);
+  }, [customerToken, guestSessionId, showToast]);
 
   const hydratedCart = useMemo<HydratedCartItem[]>(() => {
     const list: HydratedCartItem[] = [];
@@ -1669,18 +1755,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const openProductModal = useCallback(
     (productId: string) => {
       setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSelectedProductId(productId);
       trackProductView(productId);
+      const matched = productsRef.current.find((p) => p.id === productId);
+      if (typeof window !== 'undefined') {
+        const currentPath = window.location.pathname || '/';
+        if (!currentPath.toLowerCase().startsWith('/products/')) {
+          returnPathBeforeProductRef.current = currentPath;
+        }
+        if (matched?.slug) {
+          pushPath(`/products/${encodeURIComponent(matched.slug)}`);
+        }
+      }
     },
     [trackProductView]
   );
   const openProductPreviewModal = useCallback((product: Product) => {
     setSelectedProductId(null);
+    setPendingProductSlug(null);
     setPreviewProduct(product);
   }, []);
   const closeProductModal = useCallback(() => {
     setSelectedProductId(null);
     setPreviewProduct(null);
+    setPendingProductSlug(null);
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname.toLowerCase().startsWith('/products/')
+    ) {
+      pushPath(returnPathBeforeProductRef.current || '/shop');
+    }
   }, []);
   const resetFilters = useCallback(() => setFilters(DEFAULT_FILTERS), []);
 
@@ -1693,6 +1798,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (view === 'shop') {
         setSavedOnly(false);
       }
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setActiveView(view);
       pushPath(view === 'home' ? '/' : `/${view}`);
       scrollToTop();
@@ -1719,7 +1827,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         const parsed = parseRouteFromPathname(clean);
+        if (parsed.productSlug) {
+          const matched = productsRef.current.find(
+            (p) => p.slug.toLowerCase() === parsed.productSlug
+          );
+          if (matched) {
+            openProductModal(matched.id);
+          } else {
+            setPendingProductSlug(parsed.productSlug);
+            setActiveView('shop');
+            pushPath(`/products/${encodeURIComponent(parsed.productSlug)}`);
+          }
+          return;
+        }
         if (parsed.categorySlug) {
+          setSelectedProductId(null);
           setSelectedCategorySlug(parsed.categorySlug);
           setActiveView('category-detail');
           pushPath(`/categories/${encodeURIComponent(parsed.categorySlug)}`);
@@ -1727,6 +1849,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (parsed.brandSlug) {
+          setSelectedProductId(null);
           const matched = brands.find((b) => b.slug.toLowerCase() === parsed.brandSlug);
           setSelectedBrandSlug(parsed.brandSlug);
           setSelectedBrandName(matched?.name ?? null);
@@ -1736,6 +1859,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (parsed.skinTypeSlug) {
+          setSelectedProductId(null);
           const matched = skinTypes.find((st) => st.slug.toLowerCase() === parsed.skinTypeSlug);
           setSelectedSkinTypeSlug(parsed.skinTypeSlug);
           setSelectedSkinType(matched?.name ?? null);
@@ -1745,6 +1869,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (parsed.skinConcernSlug) {
+          setSelectedProductId(null);
           const matched = skinConcerns.find(
             (sc) => sc.slug.toLowerCase() === parsed.skinConcernSlug
           );
@@ -1764,12 +1889,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       navigateToView('shop');
     },
-    [brands, skinTypes, skinConcerns, navigateToView, scrollToTop]
+    [brands, skinTypes, skinConcerns, navigateToView, openProductModal, scrollToTop]
   );
 
   const openCategoryBySlug = useCallback(
     (slug: string) => {
       const normalized = normalizeCategorySlug(slug);
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSelectedCategorySlug(normalized);
       setActiveView('category-detail');
       pushPath(`/categories/${encodeURIComponent(normalized)}`);
@@ -1793,6 +1921,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (slug: string) => {
       const normalized = normalizeBrandSlug(slug);
       const matched = brands.find((b) => b.slug.toLowerCase() === normalized);
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSelectedBrandSlug(normalized);
       setSelectedBrandName(matched?.name ?? null);
       setActiveView('brand-detail');
@@ -1818,6 +1949,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (slug: string) => {
       const normalized = normalizeTaxonomySlug(slug);
       const matched = skinTypes.find((st) => st.slug.toLowerCase() === normalized);
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSelectedSkinTypeSlug(normalized);
       setSelectedSkinType(matched?.name ?? null);
       setActiveView('skin-type-detail');
@@ -1843,6 +1977,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (slug: string) => {
       const normalized = normalizeTaxonomySlug(slug);
       const matched = skinConcerns.find((sc) => sc.slug.toLowerCase() === normalized);
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSelectedSkinConcernSlug(normalized);
       setSelectedSkinConcern(matched?.name ?? null);
       setActiveView('skin-concern-detail');
@@ -1866,6 +2003,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const openSearchResults = useCallback(
     (query = '') => {
+      setSelectedProductId(null);
+      setPreviewProduct(null);
+      setPendingProductSlug(null);
       setSearchPageQuery(query);
       setActiveView('search');
       pushPath('/search');
@@ -1936,14 +2076,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       opts?: { promoCode?: string; deliveryZone?: string; showAdjustmentToast?: boolean }
     ): Promise<CartValidationResult | null> => {
       try {
-        const res = await apiClient.saveServerCart({
-          items: nextItems,
-          guestSessionId: activeCustomer ? undefined : guestSessionId,
-          customerId: activeCustomer?.id,
-          customerPhone: activeCustomer?.phone,
-          promoCode: opts?.promoCode,
-          deliveryZone: opts?.deliveryZone ?? selectedDeliveryZone,
-        });
+        const res = await apiClient.saveServerCart(
+          {
+            items: nextItems,
+            guestSessionId: activeCustomer ? undefined : guestSessionId,
+            customerId: activeCustomer?.id,
+            customerPhone: activeCustomer?.phone,
+            promoCode: opts?.promoCode,
+            deliveryZone: opts?.deliveryZone ?? selectedDeliveryZone,
+          },
+          activeCustomer ? customerToken : null
+        );
         setCartValidation(res.validation);
         if (res.validation.hasAdjustments) {
           setCart(res.validation.items);
@@ -1956,7 +2099,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [activeCustomer, guestSessionId, selectedDeliveryZone, showToast]
+    [activeCustomer, customerToken, guestSessionId, selectedDeliveryZone, showToast]
   );
 
   const revalidateCart = useCallback(
@@ -2237,7 +2380,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (activeCustomer) {
           if (input.saveAddress) {
             try {
-              const refreshedCustomer = await apiClient.signInCustomer(activeCustomer.phone);
+              const refreshedCustomer = await apiClient.fetchCustomerMe(customerToken);
               setActiveCustomer(refreshedCustomer.customer);
               setCustomerOrders(refreshedCustomer.orders);
               window.localStorage.setItem(
@@ -2273,7 +2416,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error };
       }
     },
-    [activeCustomer, guestSessionId, refreshCatalog, showToast]
+    [activeCustomer, customerToken, guestSessionId, refreshCatalog, showToast]
   );
 
   const syncUpdatedCustomerOrder = useCallback((updatedOrder: Order) => {
@@ -2599,6 +2742,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logoutAdmin = useCallback(() => {
+    void apiClient.logoutAdmin(adminToken).catch(() => {});
     setAdminToken(null);
     setAdminActor(null);
     setAdminPermissions([]);
@@ -2613,7 +2757,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setReturnRecords([]);
     void refreshCatalog();
     showToast('Signed out of Admin Dashboard');
-  }, [refreshCatalog, showToast]);
+  }, [adminToken, refreshCatalog, showToast]);
 
   const updateCustomerStatus = useCallback(
     async (customerId: string, accountStatus: CustomerAccountStatus): Promise<boolean> => {

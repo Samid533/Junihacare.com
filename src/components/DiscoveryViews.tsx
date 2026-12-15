@@ -103,6 +103,8 @@ function BrandLogoAvatar({
         <img
           src={logoUrl}
           alt={`${name} logo`}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className="h-full w-full object-contain"
@@ -198,7 +200,7 @@ export function BrandsDirectoryView() {
               onChange={(e) => setBrandSearch(e.target.value)}
               placeholder="Search Korean, French, US brands..."
               aria-label="Search brands"
-              className="min-h-[42px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] pr-9 pl-10 text-xs text-[var(--jc-heading)] placeholder-[#8A6779] focus:border-[var(--jc-accent)] focus:outline-none"
+              className="min-h-[42px] w-full rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] pr-9 pl-10 text-xs text-[var(--jc-heading)] placeholder-[#754C62] focus:border-[var(--jc-accent)] focus:outline-none"
             />
             {brandSearch && (
               <button
@@ -285,6 +287,8 @@ export function BrandsDirectoryView() {
                       <img
                         src={item.bannerUrl}
                         alt={`${displayName} banner`}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />

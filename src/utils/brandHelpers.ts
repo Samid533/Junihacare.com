@@ -1,4 +1,4 @@
-import type { BrandRecord, Product } from '../types/store';
+import type { BrandRecord, Product } from '../types/store.ts';
 
 export function normalizeBrandSlug(raw: string): string {
   const cleaned = raw

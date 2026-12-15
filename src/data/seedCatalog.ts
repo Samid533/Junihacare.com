@@ -1,4 +1,4 @@
-import {
+import type {
   BrandRecord,
   CategoryRecord,
   ComboOffer,
@@ -13,11 +13,11 @@ import {
   SkinTypeRecord,
   StoreSettings,
   StoreSnapshot,
-} from '../types/store';
-import { DEFAULT_DELIVERY_ZONES } from '../utils/deliveryHelpers';
-import { buildSeedInventoryData } from '../utils/inventoryHelpers';
-import { DEFAULT_PAYMENT_SETTINGS } from '../utils/paymentHelpers';
-import { DEFAULT_THEME_COLORS } from '../utils/websiteHelpers';
+} from '../types/store.ts';
+import { DEFAULT_DELIVERY_ZONES } from '../utils/deliveryHelpers.ts';
+import { buildSeedInventoryData } from '../utils/inventoryHelpers.ts';
+import { DEFAULT_PAYMENT_SETTINGS } from '../utils/paymentHelpers.ts';
+import { DEFAULT_THEME_COLORS } from '../utils/websiteHelpers.ts';
 
 export const HERO_IMAGE_PATH = '/src/assets/images/hero_juniha_editorial_1796322592484.jpg';
 

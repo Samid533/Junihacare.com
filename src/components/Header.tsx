@@ -115,7 +115,8 @@ export function Header() {
   const renderLinkOrButton = (
     item: NavigationItemConfig,
     className: string,
-    children: React.ReactNode
+    children: React.ReactNode,
+    isActive = false
   ) => {
     const custom = item.customUrl?.trim();
     if (custom && /^https?:\/\//i.test(custom) && isSafeNavigationHref(custom)) {
@@ -138,6 +139,7 @@ export function Header() {
     return (
       <button
         type="button"
+        aria-current={isActive ? 'page' : undefined}
         onClick={() => handleMenuItemSelect(item)}
         className={className}
       >
@@ -278,6 +280,7 @@ export function Header() {
               <img
                 src={settings.logoUrl}
                 alt={settings.storeName}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoImgError(true)}
                 className="h-9 w-auto max-w-[160px] object-contain"
@@ -317,7 +320,8 @@ export function Header() {
                             aria-hidden="true"
                           />
                         )}
-                      </>
+                      </>,
+                      isActive
                     )}
                   </div>
                 );
@@ -340,7 +344,8 @@ export function Header() {
                           aria-hidden="true"
                         />
                       )}
-                    </>
+                    </>,
+                    isActive
                   )}
                   <button
                     type="button"
@@ -478,6 +483,7 @@ export function Header() {
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-drawer"
               className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#E9DCE2] bg-[var(--jc-card-bg)] text-[var(--jc-heading)] md:hidden"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -487,7 +493,10 @@ export function Header() {
 
         {/* Mobile Drawer Navigation (renders hierarchical admin-enabled nav tree + utilities) */}
         {mobileMenuOpen && (
-          <div className="max-h-[75vh] overflow-y-auto border-t border-[#E9DCE2] bg-[var(--jc-header-bg)] px-4 py-3 md:hidden">
+          <div
+            id="mobile-nav-drawer"
+            className="max-h-[75vh] overflow-y-auto border-t border-[#E9DCE2] bg-[var(--jc-header-bg)] px-4 py-3 md:hidden"
+          >
             <nav className="flex flex-col gap-1" aria-label="Mobile navigation">
               {renderMobileMenuNodes(menuTree)}
 
